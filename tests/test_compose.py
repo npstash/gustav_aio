@@ -1,0 +1,143 @@
+"""Checks of compose.yaml: networks, published ports, images, container names and users of each service."""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+GUSTAV_USER = "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+OPENCODE_USER = "${OPENCODE_UID:?run prepare.sh}:${OPENCODE_GID:?run prepare.sh}"
+# The release replaces <version> with the version of the stack. Only the image that the stack builds has it.
+OWN_IMAGE = "ghcr.io/npstash/gustav_opencode:<version>"
+
+
+@dataclass(frozen=True)
+class Expected:
+    container: str
+    networks: frozenset[str]
+    user: str
+    ports: tuple[str, ...] = ()
+
+
+EXPECTED: dict[str, Expected] = {
+    "gustav_agent_broker": Expected(container="gustav_agent_broker", networks=frozenset({"gustav", "agents"}),
+                                    user=GUSTAV_USER),
+    "gustav_claude_server": Expected(container="gustav_claude_server", networks=frozenset({"agents"}),
+                                     user=GUSTAV_USER),
+    "gustav_audio_service": Expected(container="gustav_audio_service", networks=frozenset({"gustav"}),
+                                     user=GUSTAV_USER),
+    "gustav_voice_code": Expected(container="gustav_voice_code", networks=frozenset({"gustav", "edge"}),
+                                  user=GUSTAV_USER),
+    "gustav_security_scanner": Expected(container="gustav_security_scanner", networks=frozenset({"gustav"}),
+                                        user=GUSTAV_USER),
+    "livekit": Expected(container="livekit", networks=frozenset({"gustav", "edge"}), user=GUSTAV_USER,
+                        ports=("7882:7882/udp",)),
+    "opencode": Expected(container="opencode", networks=frozenset({"agents"}), user=OPENCODE_USER),
+    "gustav_tunnel": Expected(container="gustav_tunnel", networks=frozenset({"gustav", "agents"}), user=GUSTAV_USER,
+                              ports=("127.0.0.1:4096:4096", "127.0.0.1:38443:38443", "127.0.0.1:38445:38445")),
+    "webdav": Expected(container="webdav", networks=frozenset({"gustav", "agents"}), user=GUSTAV_USER),
+    "litellm": Expected(container="litellm", networks=frozenset({"edge", "agents", "gustav"}), user=GUSTAV_USER),
+    "postgres": Expected(container="postgres", networks=frozenset({"gustav"}), user=GUSTAV_USER),
+}
+
+
+@dataclass(frozen=True)
+class Service:
+    container: str
+    image: str
+    networks: frozenset[str]
+    user: str
+    ports: tuple[str, ...]
+    profiles: tuple[str, ...]
+
+
+def _texts(value: object, where: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise TypeError(f"{where} is not a list of texts")
+    return tuple(str(item) for item in value)
+
+
+def _text(value: object, where: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{where} is not a text")
+    return value
+
+
+def _load() -> tuple[dict[str, Service], dict[str, dict[str, object]]]:
+    raw: object = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise TypeError("compose.yaml is not a mapping")
+    services: dict[str, Service] = {}
+    raw_services = raw.get("services")
+    if not isinstance(raw_services, dict):
+        raise TypeError("compose.yaml has no services")
+    for name, body in raw_services.items():
+        if not isinstance(body, dict):
+            raise TypeError(f"the service {name} is not a mapping")
+        ports = [str(port).split("#")[0].strip() for port in _texts(value=body.get("ports"), where=f"{name}.ports")]
+        services[str(name)] = Service(
+            container=_text(value=body.get("container_name"), where=f"{name}.container_name"),
+            image=_text(value=body.get("image"), where=f"{name}.image"),
+            networks=frozenset(_texts(value=body.get("networks"), where=f"{name}.networks")),
+            user=_text(value=body.get("user"), where=f"{name}.user"),
+            ports=tuple(ports),
+            profiles=_texts(value=body.get("profiles"), where=f"{name}.profiles"),
+        )
+    raw_networks = raw.get("networks")
+    if not isinstance(raw_networks, dict):
+        raise TypeError("compose.yaml has no networks")
+    networks: dict[str, dict[str, object]] = {}
+    for key, body in raw_networks.items():
+        if not isinstance(body, dict):
+            raise TypeError(f"the network {key} is not a mapping")
+        networks[str(key)] = {str(k): v for k, v in body.items()}
+    return services, networks
+
+
+SERVICES, NETWORKS = _load()
+
+
+def test_the_stack_has_exactly_the_expected_services() -> None:
+    assert set(SERVICES) == set(EXPECTED)
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_each_service_has_its_container_name_networks_user_and_ports(name: str) -> None:
+    service, expected = SERVICES[name], EXPECTED[name]
+    assert service.container == expected.container
+    assert service.networks == expected.networks
+    assert service.user == expected.user
+    assert service.ports == expected.ports
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_each_image_is_pinned(name: str) -> None:
+    image = SERVICES[name].image
+    if image == OWN_IMAGE:
+        return
+    assert "<version>" not in image
+    tag = image.rsplit(":", 1)[-1]
+    assert "/" not in tag and re.search(r"\d", tag), f"{image} has no pinned version tag"
+    assert tag not in {"latest", "main", "edge", "stable"}
+
+
+def test_the_networks_have_fixed_names_and_edge_is_external() -> None:
+    assert NETWORKS["gustav"] == {"name": "gustav"}
+    assert NETWORKS["agents"] == {"name": "agents"}
+    assert NETWORKS["edge"] == {"name": "edge", "external": True}
+
+
+def test_the_agents_cannot_reach_the_audio_service_voice_code_or_livekit() -> None:
+    agents = {"gustav_claude_server", "opencode"}
+    for agent in agents:
+        for other in ("gustav_audio_service", "gustav_voice_code", "livekit", "gustav_security_scanner", "postgres"):
+            assert not SERVICES[agent].networks & SERVICES[other].networks, f"{agent} shares a network with {other}"
+
+
+def test_the_tunnel_does_not_start_with_the_stack() -> None:
+    assert SERVICES["gustav_tunnel"].profiles == ("tunnel",)

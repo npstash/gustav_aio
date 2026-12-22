@@ -1,0 +1,4 @@
+# The default configuration of LiteLLM in the stack. prepare.sh installs it into the configuration folder of LiteLLM
+# when that folder has none. The models are kept in the database: STORE_MODEL_IN_DB, set in compose.yaml.
+model_list: []
+general_settings: {}

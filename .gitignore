@@ -1,0 +1,19 @@
+# Python virtual environments
+.venv/
+venv/
+
+# Python bytecode and build metadata
+*.egg-info/
+
+# The values of the machine for Docker Compose
+.env
+
+# Generated and intermediate files
+.local_assets/
+
+# Atomic-write leftovers
+*.tmp
+
+# Python bytecode
+__pycache__/
+*.pyc

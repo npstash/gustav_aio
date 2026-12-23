@@ -1,3 +1,142 @@
 # gustav_aio
 
 One Docker Compose stack for the gustav services and their companion containers.
+
+## Containers
+
+| Service | Image | Networks | Port on the host |
+| --- | --- | --- | --- |
+| `gustav_agent_broker` | `ghcr.io/npstash/gustav_agent_broker` | `gustav`, `agents` | — |
+| `gustav_claude_server` | `ghcr.io/npstash/gustav_claude_server` | `agents` | — |
+| `gustav_audio_service` | `ghcr.io/npstash/gustav_audio_service` | `gustav` | — |
+| `gustav_voice_code` | `ghcr.io/npstash/gustav_voice_code` | `gustav`, `edge` | — |
+| `gustav_security_scanner` | `ghcr.io/npstash/gustav_security_scanner` | `gustav` | — |
+| `livekit` | `livekit/livekit-server` | `gustav`, `edge` | `7882/udp` on each interface: the media |
+| `opencode` | `ghcr.io/npstash/gustav_opencode`, built by the release of this stack | `agents` | — |
+| `gustav_tunnel` | `haproxy` | `gustav`, `agents` | `127.0.0.1:4096`, `127.0.0.1:38443`, `127.0.0.1:38445` |
+| `webdav` | `drakkan/sftpgo`, only WebDAV on (port 10080 in the networks) | `gustav`, `agents` | — |
+| `litellm` | `ghcr.io/berriai/litellm` (port 4000 in the networks) | `edge`, `agents`, `gustav` | — |
+| `postgres` | `postgres` | `gustav` | — |
+
+`compose.yaml` pins each image version. The networks:
+
+- `gustav`: the gustav services and the services that they use.
+- `agents`: the agents `gustav_claude_server` and `opencode`, and the services that they may use. The agents cannot
+  reach the audio service, Voice Code, LiveKit or PostgreSQL. The Agent Broker is in both networks: its login
+  protects its API from the agents.
+- `edge`: the network of the reverse proxy of the host. The host makes it before the stack starts. The reverse proxy
+  publishes the login endpoint of Voice Code (port 38447), the signalling of LiveKit (port 7880) and the UI of
+  LiteLLM (port 4000).
+
+The containers run as the service user of the gustav services. `opencode` runs as its own service user.
+
+## Deploy
+
+The deployment project of the host runs `deploy-release.sh` with the release bundle `gustav_aio-deploy-X.Y.Z.tar.gz`.
+It checks the bundle with `SHA256SUMS`, unpacks it and runs `prepare.sh --override <host folder>/compose.override.yaml`.
+The deploy script of the host then runs `docker compose up -d` in the deploy folder `${HOME}/containers/gustav_aio/`.
+
+`prepare.sh` runs as the user that deploys. This user must be in the group `docker` and must run commands as each
+service user with `sudo -n`. The host needs `python3`. `prepare.sh --dry-run` shows the steps and changes nothing.
+
+`prepare.sh` checks the values of the host, the grants files and the secrets, and reads each secret, before it changes
+anything: a failed check changes nothing (exit code 1). An error of the file system after the first change can leave a
+partial change. Its exit code 3 means that a secrets file or a variable in it is missing or empty: the output lists each
+missing file and variable by name, and the deploy must stop. The secrets wait for their move in a private folder beside
+the deploy folder, never in the temporary folder of the system.
+
+### Host folder
+
+The folder of `compose.override.yaml` holds the values of the host:
+
+| File | Content |
+| --- | --- |
+| `compose.override.yaml` | The additions of the host, e.g. the socket folder `/run/gustav` for the services that use the host operation service or the credential daemon |
+| `config/service.env` | `SERVICE_USER`: the service user of the stack. `OPENCODE_SERVICE_USER`: the service user of opencode |
+| `config/secrets.env` | Optional. `VAULT_HOME` and the system and key of each secret, see "Secrets" |
+| `grants/<service>/<daemon>-grants.override.yaml` | The grants of the host for each service at `hostops` and at the credential daemon |
+
+### Grants
+
+`prepare.sh` writes the grants files of each service into `${HOME}/containers/gustav_aio/grants/<service>/`. The
+host operation service and the credential daemon must find each service there, not in the shared deploy folder.
+Set the grants folder pattern in their host configuration:
+
+- `hostops`: `grants_folder: "{deploy_folder}/grants/{service}"`
+- `maya-creds-vaultkeeper-daemon`: `grants: {folder: "{deploy_folder}/grants/{service}"}`
+
+### Secrets
+
+The gustav services read their secrets from the credential daemon. PostgreSQL, LiteLLM and opencode cannot: they
+get their secrets as environment variables from env files in `${HOME}/containers/gustav_aio/secrets/`. The owner of
+the folder and the files is the user that deploys; the folder has mode 700, each file mode 600. Docker Compose reads
+the files as that user.
+
+| File | Variables |
+| --- | --- |
+| `postgres.env` | `POSTGRES_PASSWORD`: the superuser password. `LITELLM_DB_PASSWORD`: the password of the database user of LiteLLM |
+| `litellm.env` | `DATABASE_PASSWORD`: the same password as `LITELLM_DB_PASSWORD`. `LITELLM_MASTER_KEY`. `LITELLM_SALT_KEY` |
+| `opencode.env` | `LM_API_TOKEN`, `OPENCODE_PASSWORD`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` |
+
+With `config/secrets.env`, `prepare.sh` reads each secret with the vault tool `creds` of maya-creds at each deploy
+and writes the files. Its lines:
+
+- `VAULT_HOME=<the vault home on the host>`
+- `<VARIABLE>=<system>|<key>` for each variable of the table, e.g. `LITELLM_MASTER_KEY=<system>|master_key`
+
+The user that deploys must be able to open the vault: its clone must be enrolled. Before it changes anything,
+`prepare.sh` lists each variable whose system or key is not in the vault.
+
+Without `config/secrets.env`, write the files by hand: one `VARIABLE='value'` line each.
+
+A value must not be empty, must not hold a line end or a single quote, and must not end with a backslash. Generated
+values are URL-safe tokens, with no space. `DATABASE_PASSWORD` and `LITELLM_DB_PASSWORD` must name the same system and
+key. The master key of LiteLLM must start with
+`sk-`. The salt key of LiteLLM encrypts the model credentials in its database: never change it once it is set.
+PostgreSQL uses its two passwords only at the first start, with an empty data folder: then it makes the database and
+the user of LiteLLM. To change a password later, change it in PostgreSQL and in the secrets.
+
+### Files of the host
+
+`prepare.sh` makes the host folders of each service in the XDG folders of its service user. It changes no file that
+exists. These files are not in the bundle:
+
+- `livekit/keys.yaml` in the configuration folder: the API key of LiveKit and its secret.
+- The configuration files of each gustav service, e.g. `local.yaml`, `livekit/livekit.yaml` and the configuration of
+  opencode.
+
+The configurations of the tunnel and of LiteLLM and the init script of PostgreSQL are files of the bundle in
+`${HOME}/containers/gustav_aio/config/`. They hold no host value; the host does not deploy its own copy.
+Each deploy updates them in place. A checksum of the files of each container is a label of that container, so
+`docker compose up -d` makes again only the containers whose files changed. A changed secrets file also makes its
+container again: Compose puts the content of each env file into the configuration of the container.
+
+## Tunnel
+
+`gustav_tunnel` is in the Compose profile `tunnel`: `docker compose up -d` does not start it. In the deploy folder:
+
+- Start: `docker compose --profile tunnel up -d gustav_tunnel`
+- Stop: `docker compose --profile tunnel stop gustav_tunnel`
+
+A client on another machine uses an SSH tunnel to the three ports of `127.0.0.1` of the host.
+
+## Tests
+
+`run.sh test` checks `compose.yaml` and the scripts, runs `prepare.sh` in a sandbox, and runs the type check.
+
+## Release
+
+A tag `gustav_aio-vX.Y.Z` builds the image `ghcr.io/npstash/gustav_opencode:X.Y.Z` and publishes the deploy bundle
+`gustav_aio-deploy-X.Y.Z.tar.gz` with `SHA256SUMS`. The version must equal the newest entry of `RELEASES.md`.
+
+GitHub makes the package `gustav_opencode` private at its first push, and the workflow token cannot change that. After
+the first release, set the package to public once in the package settings on GitHub, else the hosts cannot pull it.
+
+## Source layout
+
+- `compose.yaml`: the stack.
+- `prepare.sh`: the preparation of a deploy.
+- `config/`: the default configurations: the tunnel, LiteLLM, and the init script of the database of LiteLLM.
+- `grants/<service>/`: the grants files of each service.
+- `opencode/Dockerfile`: the image of opencode.
+- `.github/workflows/`: the tests and the release.

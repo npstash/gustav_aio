@@ -1,0 +1,94 @@
+name: Release
+
+# A tag gustav_aio-vX.Y.Z builds the image ghcr.io/npstash/gustav_opencode:X.Y.Z from opencode/Dockerfile, pushes it,
+# and publishes a GitHub release with the deploy bundle gustav_aio-deploy-X.Y.Z.tar.gz and SHA256SUMS. The tests run
+# first. The tag version must equal the version of the newest entry of RELEASES.md.
+
+on:
+  push:
+    tags: ['gustav_aio-v*']
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  STACK: gustav_aio
+  OPENCODE_IMAGE: ghcr.io/npstash/gustav_opencode
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash run.sh test
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag version equals the newest entry of RELEASES.md
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^## \([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\) .*/\1/p' RELEASES.md | head -n 1)"
+          if [ "$TAG" != "$STACK-v$version" ]; then
+            echo "The tag $TAG does not match the version $version of RELEASES.md." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # The bundle first: a fault of the bundle stops the release before the image is pushed.
+      # compose.yaml gets the opencode image of this version. A comment may name <version>; an image line may not.
+      - name: Build the deploy bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bundle="dist/bundle"
+          mkdir -p "$bundle"
+          sed "s|image: $OPENCODE_IMAGE:<version>|image: $OPENCODE_IMAGE:$VERSION|" compose.yaml > "$bundle/compose.yaml"
+          grep -q "image: $OPENCODE_IMAGE:$VERSION" "$bundle/compose.yaml" || { echo "compose.yaml names no opencode image." >&2; exit 1; }
+          if grep -Eq '^[[:space:]]*image:.*<version>' "$bundle/compose.yaml"; then echo "compose.yaml has an image without a version." >&2; exit 1; fi
+          cp -R prepare.sh config grants "$bundle/"
+          chmod 755 "$bundle/prepare.sh" "$bundle/config/postgres/initdb/"*.sh
+          tar -czf "dist/$STACK-deploy-$VERSION.tar.gz" -C "$bundle" .
+          cd dist && sha256sum "$STACK-deploy-$VERSION.tar.gz" > SHA256SUMS
+      - name: Log in to the GitHub container registry
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      # The base image floats: pull its tag, then build from the digest of the pulled image.
+      - name: Build the image of opencode
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          base_tag="$(sed -n 's/^ARG[[:space:]]\{1,\}BASE_IMAGE=//p' opencode/Dockerfile | head -n 1)"
+          docker pull -q "$base_tag"
+          base_ref="$base_tag@$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$base_tag" \
+              | sed -n "s|^${base_tag%:*}@||p" | head -n 1)"
+          [[ "$base_ref" == *@sha256:* ]] || { echo "The digest of $base_tag is unknown." >&2; exit 1; }
+          docker build \
+              --build-arg "BASE_IMAGE=$base_ref" \
+              --build-arg "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --build-arg "COMMIT=$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=$REPOSITORY" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              -t "$OPENCODE_IMAGE:$VERSION" -f opencode/Dockerfile opencode
+      - name: Push the image of opencode
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: docker push "$OPENCODE_IMAGE:$VERSION"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$TAG" "dist/$STACK-deploy-$VERSION.tar.gz" dist/SHA256SUMS --title "$TAG" \
+              --notes "The stack gustav_aio $VERSION, the image $OPENCODE_IMAGE:$VERSION and the deploy bundle."

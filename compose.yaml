@@ -1,0 +1,437 @@
+# The Docker Compose stack of the gustav services and their companion containers. Portable: this file holds no host
+# value. prepare.sh copies it into the deploy folder ${HOME}/containers/gustav_aio/ and writes .env beside it.
+# The release gustav_aio-vX.Y.Z replaces <version> with its version. Each other image is pinned here.
+# The processes run as the service user of the gustav services (GUSTAV_UID:GUSTAV_GID of .env). opencode runs as its
+# own service user (OPENCODE_UID:OPENCODE_GID). The rootfs of each container is read-only where the image allows it.
+# A host adds its values with compose.override.yaml, e.g. the socket folder /run/gustav of the host operation service
+# hostops and of the credential daemon, and the Docker network of Mattermost for the security scanner.
+# The env files with secrets are in the folder secrets/ of the deploy folder: owner the user that deploys, mode 600.
+# Compose reads them as that user; the containers get the values as environment variables.
+#
+# The networks:
+# - gustav: the gustav services and the services that they use.
+# - agents: the agents (gustav_claude_server, opencode) and the services that they may use.
+# - edge: the network of the reverse proxy of the host. The host makes it; this stack only joins it.
+name: gustav_aio
+
+x-hardening: &hardening
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  gustav_agent_broker:
+    <<: *hardening
+    container_name: gustav_agent_broker
+    image: ghcr.io/npstash/gustav_agent_broker:0.1.4
+    # The broker listens on each of its addresses. Its login protects its API from the agents.
+    networks: [gustav, agents]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    env_file:
+      - path: ./secrets/gustav_agent_broker.env
+        required: false
+    environment:
+      HOME: /home/gustav_agent_broker
+    tmpfs:
+      - /home/gustav_agent_broker:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      - type: bind
+        source: ${GUSTAV_CONFIG_HOME:?run prepare.sh}/gustav_agent_broker
+        target: /home/gustav_agent_broker/.config/gustav_agent_broker
+        read_only: true
+        bind:
+          create_host_path: false
+
+  gustav_claude_server:
+    <<: *hardening
+    container_name: gustav_claude_server
+    image: ghcr.io/npstash/gustav_claude_server:0.1.6
+    networks: [agents]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    env_file:
+      - path: ./secrets/gustav_claude_server.env
+        required: false
+    environment:
+      HOME: /home/gustav_claude_server
+    tmpfs:
+      - /home/gustav_claude_server:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0755
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0755
+    volumes:
+      - type: bind
+        source: ${GUSTAV_CONFIG_HOME:?run prepare.sh}/gustav_claude_server
+        target: /home/gustav_claude_server/.config/gustav_claude_server
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_DATA_HOME:?run prepare.sh}/gustav_claude_server/claude
+        target: /home/gustav_claude_server/.claude
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_DATA_HOME:?run prepare.sh}/gustav_claude_server/claude.json
+        target: /home/gustav_claude_server/.claude.json
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_STATE_HOME:?run prepare.sh}/gustav_claude_server
+        target: /home/gustav_claude_server/.local/state/gustav_claude_server
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_CLAUDE_SERVER_WORKSPACES:?run prepare.sh}
+        target: /home/gustav_claude_server/workspaces
+        bind:
+          create_host_path: false
+
+  gustav_audio_service:
+    <<: *hardening
+    container_name: gustav_audio_service
+    image: ghcr.io/npstash/gustav_audio_service:0.0.6
+    networks: [gustav]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    group_add:
+      - "${RENDER_GID:?run prepare.sh}"
+    mem_limit: 20g
+    memswap_limit: 20g
+    devices:
+      - /dev/dri:/dev/dri
+      - /dev/accel/accel0:/dev/accel/accel0
+    environment:
+      HOME: /home/gustav_audio_service
+    tmpfs:
+      - /home/gustav_audio_service:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /home/gustav_audio_service/.cache:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /tmp/audio:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      - type: bind
+        source: ${GUSTAV_CONFIG_HOME:?run prepare.sh}/gustav_audio_service
+        target: /home/gustav_audio_service/.config/gustav_audio_service
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_CACHE_HOME:?run prepare.sh}/gustav_audio_service
+        target: /home/gustav_audio_service/.cache/gustav_audio_service
+        bind:
+          create_host_path: false
+
+  gustav_voice_code:
+    <<: *hardening
+    container_name: gustav_voice_code
+    image: ghcr.io/npstash/gustav_voice_code:0.4.2
+    # edge: the reverse proxy of the host reaches the login endpoint (port 38447).
+    networks: [gustav, edge]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    env_file:
+      - path: ./secrets/gustav_voice_code.env
+        required: false
+    environment:
+      HOME: /home/gustav_voice_code
+    tmpfs:
+      - /home/gustav_voice_code:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      - type: bind
+        source: ${GUSTAV_CONFIG_HOME:?run prepare.sh}/gustav_voice_code
+        target: /home/gustav_voice_code/.config/gustav_voice_code
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_STATE_HOME:?run prepare.sh}/gustav_voice_code
+        target: /home/gustav_voice_code/.local/state/gustav_voice_code
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_CACHE_HOME:?run prepare.sh}/gustav_voice_code
+        target: /home/gustav_voice_code/.cache/gustav_voice_code
+        bind:
+          create_host_path: false
+
+  gustav_security_scanner:
+    <<: *hardening
+    container_name: gustav_security_scanner
+    image: ghcr.io/npstash/gustav_security_scanner:0.0.7
+    networks: [gustav]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    environment:
+      HOME: /home/gustav_security_scanner
+      GUSTAV_SECURITY_SCANNER_TRIVY_CACHE_DIR: ${GUSTAV_CACHE_HOME:?run prepare.sh}/gustav_security_scanner-trivy
+    tmpfs:
+      - /home/gustav_security_scanner:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      - type: bind
+        source: ${GUSTAV_CONFIG_HOME:?run prepare.sh}/gustav_security_scanner
+        target: /home/gustav_security_scanner/.config/gustav_security_scanner
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_DATA_HOME:?run prepare.sh}/gustav_security_scanner
+        target: /home/gustav_security_scanner/.local/share/gustav_security_scanner
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GUSTAV_STATE_HOME:?run prepare.sh}/gustav_security_scanner
+        target: /home/gustav_security_scanner/.local/state/gustav_security_scanner
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/localtime
+        target: /etc/localtime
+        read_only: true
+        bind:
+          create_host_path: false
+
+  livekit:
+    <<: *hardening
+    container_name: livekit
+    image: livekit/livekit-server:v1.14.0
+    restart: unless-stopped
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    command: ["--config", "/home/livekit/.config/livekit/livekit.yaml"]
+    ports:
+      - "7882:7882/udp"   # The media port, on each interface.
+    # edge: the reverse proxy of the host reaches the signalling port (7880).
+    networks: [gustav, edge]
+    environment:
+      HOME: /home/livekit
+    tmpfs:
+      - /home/livekit:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0755
+    volumes:
+      - type: bind
+        source: ${GUSTAV_CONFIG_HOME:?run prepare.sh}/livekit
+        target: /home/livekit/.config/livekit
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--tries=1", "-O", "/dev/null", "http://127.0.0.1:7880/"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  opencode:
+    container_name: opencode
+    image: ghcr.io/npstash/gustav_opencode:<version>
+    restart: unless-stopped
+    user: "${OPENCODE_UID:?run prepare.sh}:${OPENCODE_GID:?run prepare.sh}"
+    # The shell tool of the agent installs into its HOME and workspace: the rootfs stays writable.
+    security_opt:
+      - no-new-privileges:true
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    working_dir: /home/opencode/workspace
+    networks: [agents]
+    # LM_API_TOKEN, OPENCODE_PASSWORD, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN.
+    env_file:
+      - path: ./secrets/opencode.env
+        required: true
+    environment:
+      HOME: /home/opencode
+    tmpfs:
+      - /home/opencode:uid=${OPENCODE_UID},gid=${OPENCODE_GID},mode=0755
+    volumes:
+      - type: bind
+        source: ${OPENCODE_CONFIG_HOME:?run prepare.sh}/opencode
+        target: /home/opencode/.config/opencode
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${OPENCODE_DATA_HOME:?run prepare.sh}/opencode
+        target: /home/opencode/.local/share/opencode
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${OPENCODE_STATE_HOME:?run prepare.sh}/opencode
+        target: /home/opencode/.local/state/opencode
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${OPENCODE_CACHE_HOME:?run prepare.sh}/opencode
+        target: /home/opencode/.cache/opencode
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${OPENCODE_WORKSPACE:?run prepare.sh}
+        target: /home/opencode/workspace
+        bind:
+          create_host_path: false
+
+  # The tunnel: HAProxy forwards three ports of the host loopback address to services in the networks.
+  # It is in the profile tunnel: `docker compose up -d` does not start it. Start it only when it is necessary.
+  gustav_tunnel:
+    <<: *hardening
+    container_name: gustav_tunnel
+    image: haproxy:3.4.10-alpine
+    profiles: [tunnel]
+    restart: "no"
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    command: ["haproxy", "-f", "/usr/local/etc/haproxy/haproxy.cfg"]
+    # The checksum of the bundled configuration: a changed file makes the container again.
+    labels:
+      gustav_aio.config-hash: "${GUSTAV_TUNNEL_CONFIG_HASH:?run prepare.sh}"
+    ports:
+      - "127.0.0.1:4096:4096"     # opencode
+      - "127.0.0.1:38443:38443"   # gustav_agent_broker
+      - "127.0.0.1:38445:38445"   # gustav_audio_service
+    networks: [gustav, agents]
+    environment:
+      HOME: /home/gustav_tunnel
+    tmpfs:
+      - /home/gustav_tunnel:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0755
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      # The configuration of the bundle, in the deploy folder.
+      - type: bind
+        source: ./config/gustav_tunnel/haproxy.cfg
+        target: /usr/local/etc/haproxy/haproxy.cfg
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # WebDAV for the exchange of files between Voice Code and the agents: SFTPGo with only WebDAV on.
+  # The users and their folders are not part of this version.
+  webdav:
+    <<: *hardening
+    container_name: webdav
+    image: drakkan/sftpgo:v2.8.0-alpine
+    restart: unless-stopped
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    networks: [gustav, agents]
+    environment:
+      HOME: /home/webdav
+      SFTPGO_WEBDAVD__BINDINGS__0__PORT: "10080"
+      SFTPGO_SFTPD__BINDINGS__0__PORT: "0"
+      SFTPGO_HTTPD__BINDINGS__0__PORT: "0"
+      SFTPGO_TELEMETRY__BIND_PORT: "0"
+    tmpfs:
+      - /home/webdav:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      # The files of the users.
+      - type: bind
+        source: ${GUSTAV_DATA_HOME:?run prepare.sh}/webdav/files
+        target: /srv/sftpgo
+        bind:
+          create_host_path: false
+      # The state of SFTPGo: its database of users and its keys.
+      - type: bind
+        source: ${GUSTAV_DATA_HOME:?run prepare.sh}/webdav/state
+        target: /var/lib/sftpgo
+        bind:
+          create_host_path: false
+
+  # LiteLLM: the model gateway of the agents. The reverse proxy of the host publishes its UI (port 4000).
+  # It runs read-only when HOME and /app/.cache are tmpfs folders.
+  litellm:
+    <<: *hardening
+    container_name: litellm
+    image: ghcr.io/berriai/litellm:v1.115.0
+    restart: unless-stopped
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    command: ["--config", "/home/litellm/.config/litellm/config.yaml", "--port", "4000"]
+    # The checksum of the bundled configuration: a changed file makes the container again.
+    labels:
+      gustav_aio.config-hash: "${LITELLM_CONFIG_HASH:?run prepare.sh}"
+    networks: [edge, agents, gustav]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # DATABASE_PASSWORD, LITELLM_MASTER_KEY, LITELLM_SALT_KEY.
+    env_file:
+      - path: ./secrets/litellm.env
+        required: true
+    environment:
+      HOME: /home/litellm
+      # LiteLLM makes its database URL from these values and DATABASE_PASSWORD. It encodes the user, the password and the
+      # name with quote_plus, which turns a space into "+": a generated password has no space.
+      DATABASE_HOST: postgres:5432
+      DATABASE_USERNAME: litellm
+      DATABASE_NAME: litellm
+      STORE_MODEL_IN_DB: "True"
+    tmpfs:
+      - /home/litellm:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /app/.cache:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      # The configuration of the bundle, in the deploy folder.
+      - type: bind
+        source: ./config/litellm
+        target: /home/litellm/.config/litellm
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # PostgreSQL: one database server for the services of the stack. LiteLLM has its own database and user in it.
+  postgres:
+    <<: *hardening
+    container_name: postgres
+    image: postgres:19.0-alpine
+    restart: unless-stopped
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    networks: [gustav]
+    # The checksum of the bundled init script: a changed file makes the container again.
+    labels:
+      gustav_aio.config-hash: "${POSTGRES_CONFIG_HASH:?run prepare.sh}"
+    # POSTGRES_PASSWORD, the superuser password, and LITELLM_DB_PASSWORD, which the init script reads.
+    env_file:
+      - path: ./secrets/postgres.env
+        required: true
+    tmpfs:
+      - /var/run/postgresql:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0755
+      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      - type: bind
+        source: ${GUSTAV_DATA_HOME:?run prepare.sh}/postgres
+        target: /var/lib/postgresql
+        bind:
+          create_host_path: false
+      # initdb needs an entry of the process user. prepare.sh writes this file.
+      - type: bind
+        source: ./postgres/passwd
+        target: /etc/passwd
+        read_only: true
+        bind:
+          create_host_path: false
+      # Runs only at the first start, with an empty data folder.
+      - type: bind
+        source: ./config/postgres/initdb
+        target: /docker-entrypoint-initdb.d
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # Over TCP: the temporary server of the first start listens only on its socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+networks:
+  gustav:
+    name: gustav
+  agents:
+    name: agents
+  edge:
+    name: edge
+    external: true

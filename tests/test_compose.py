@@ -183,6 +183,13 @@ def test_the_secrets_come_from_the_secrets_folder_of_the_deploy_folder(name: str
     assert env_files == [{"path": f"./secrets/{name}.env", "required": True}]
 
 
+def test_the_database_host_of_litellm_has_no_port() -> None:
+    environment = RAW["litellm"].get("environment")
+    assert isinstance(environment, dict)
+    assert environment["DATABASE_HOST"] == "postgres"
+    assert environment["DATABASE_PORT"] == "5432"
+
+
 def _services_with_bundled_configuration() -> list[str]:
     """The services that mount a file or folder of the bundle: a bind source that starts with ./config/."""
     names: list[str] = []

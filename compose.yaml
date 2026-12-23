@@ -364,7 +364,9 @@ services:
       HOME: /home/litellm
       # LiteLLM makes its database URL from these values and DATABASE_PASSWORD. It encodes the user, the password and the
       # name with quote_plus, which turns a space into "+": a generated password has no space.
-      DATABASE_HOST: postgres:5432
+      # DATABASE_HOST is only the host name: LiteLLM adds DATABASE_PORT.
+      DATABASE_HOST: postgres
+      DATABASE_PORT: "5432"
       DATABASE_USERNAME: litellm
       DATABASE_NAME: litellm
       STORE_MODEL_IN_DB: "True"

@@ -1,5 +1,11 @@
 # Releases
 
+## 0.1.1 — 2026-12-23 — 0e64f2c74428
+
+### Bug fixes
+- LiteLLM reaches PostgreSQL. Before, its database host also held the port, and LiteLLM added the port again: it
+  could not resolve the host and restarted again and again.
+
 ## 0.1.0 — 2026-12-22 — 5b5e6eba47fa
 
 ### Functional changes

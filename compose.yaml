@@ -3,8 +3,9 @@
 # The release gustav_aio-vX.Y.Z replaces <version> with its version. Each other image is pinned here.
 # The processes run as the service user of the gustav services (GUSTAV_UID:GUSTAV_GID of .env). opencode runs as its
 # own service user (OPENCODE_UID:OPENCODE_GID). The rootfs of each container is read-only where the image allows it.
-# A host adds its values with compose.override.yaml, e.g. the socket folder /run/gustav of the host operation service
-# hostops and of the credential daemon, and the Docker network of Mattermost for the security scanner.
+# The gustav services that call the host operation service hostops or the credential daemon mount their socket folder
+# /run/gustav: the host must have both. A host adds its values with compose.override.yaml, e.g. the Docker network of
+# Mattermost for the security scanner.
 # The env files with secrets are in the folder secrets/ of the deploy folder: owner the user that deploys, mode 600.
 # Compose reads them as that user; the containers get the values as environment variables.
 #
@@ -18,6 +19,15 @@ x-hardening: &hardening
   read_only: true
   security_opt:
     - no-new-privileges:true
+
+# The socket folder of hostops and of the credential daemon maya-creds-vaultkeeper-daemon.
+x-run-gustav: &run-gustav
+  type: bind
+  source: /run/gustav
+  target: /run/gustav
+  read_only: true
+  bind:
+    create_host_path: false
 
 services:
   gustav_agent_broker:
@@ -45,6 +55,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - *run-gustav
 
   gustav_claude_server:
     <<: *hardening
@@ -89,6 +100,7 @@ services:
         target: /home/gustav_claude_server/workspaces
         bind:
           create_host_path: false
+      - *run-gustav
 
   gustav_audio_service:
     <<: *hardening
@@ -160,6 +172,7 @@ services:
         target: /home/gustav_voice_code/.cache/gustav_voice_code
         bind:
           create_host_path: false
+      - *run-gustav
 
   gustav_security_scanner:
     <<: *hardening
@@ -199,6 +212,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - *run-gustav
 
   livekit:
     <<: *hardening
@@ -240,7 +254,7 @@ services:
     command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
     working_dir: /home/opencode/workspace
     networks: [agents]
-    # LM_API_TOKEN, OPENCODE_PASSWORD, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN.
+    # OPENCODE_PASSWORD, and LITELLM_API_KEY: its virtual key of LiteLLM. opencode uses only LiteLLM for its models.
     env_file:
       - path: ./secrets/opencode.env
         required: true
@@ -356,7 +370,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    # DATABASE_PASSWORD, LITELLM_MASTER_KEY, LITELLM_SALT_KEY.
+    # DATABASE_PASSWORD, LITELLM_MASTER_KEY, LITELLM_SALT_KEY, LITELLM_OPENCODE_KEY, and the variables of
+    # LITELLM_EXTRA_VARIABLES of the host, e.g. the API keys of the providers.
     env_file:
       - path: ./secrets/litellm.env
         required: true
@@ -375,10 +390,50 @@ services:
       - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
       - /app/.cache:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
     volumes:
-      # The configuration of the bundle, in the deploy folder.
+      # The configuration of the bundle or of the host, in the deploy folder.
       - type: bind
         source: ./config/litellm
         target: /home/litellm/.config/litellm
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+      start_interval: 5s
+
+  # Runs once at each start of the stack, after LiteLLM is healthy: makes or updates the virtual key of opencode
+  # (LITELLM_OPENCODE_KEY) for the models of the access group opencode.
+  litellm_keys:
+    <<: *hardening
+    container_name: litellm_keys
+    image: ghcr.io/berriai/litellm:v1.115.0
+    restart: "no"
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    entrypoint: ["python3", "/litellm_keys/ensure_key.py"]
+    labels:
+      gustav_aio.config-hash: "${LITELLM_KEYS_CONFIG_HASH:?run prepare.sh}"
+    networks: [gustav]
+    depends_on:
+      litellm:
+        condition: service_healthy
+    env_file:
+      - path: ./secrets/litellm.env
+        required: true
+    environment:
+      HOME: /home/litellm_keys
+      LITELLM_URL: http://litellm:4000
+      LITELLM_OPENCODE_MODELS: opencode
+    tmpfs:
+      - /home/litellm_keys:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      - type: bind
+        source: ./config/litellm_keys/ensure_key.py
+        target: /litellm_keys/ensure_key.py
         read_only: true
         bind:
           create_host_path: false

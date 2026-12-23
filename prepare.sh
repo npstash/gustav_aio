@@ -7,6 +7,7 @@
 # with --override: the compose.override.yaml of the host. The folder of that file is the host folder: it holds
 #   config/service.env    SERVICE_USER (the gustav services and their companions), OPENCODE_SERVICE_USER
 #   config/secrets.env    optional: the vault home and the system and key of each secret (see "Secrets")
+#   config/litellm/config.yaml   optional: the configuration of LiteLLM, in place of the default of the bundle
 #   grants/<service>/     the grants files of the host: <daemon>-grants.override.yaml
 #
 # The script checks the values of the host, the grants files and the secrets first, and reads each secret of the vault
@@ -26,12 +27,17 @@ DAEMONS="hostops maya-creds-vaultkeeper-daemon"
 GRANT_SERVICES="gustav_agent_broker gustav_claude_server gustav_audio_service gustav_voice_code gustav_security_scanner"
 RENDER_GROUP="render"
 DEVICES="/dev/dri /dev/accel/accel0"
-HOSTOPS_SOCKET="/run/gustav/hostops.sock"
+SOCKET_DIR="/run/gustav"
+HOSTOPS_SOCKET="$SOCKET_DIR/hostops.sock"
+DAEMON_SOCKET="$SOCKET_DIR/maya-creds-vaultkeeper-daemon.sock"
 # The secrets files in the deploy folder and their variables: "<file>:<variable> ...". Each file is required.
+# LITELLM_OPENCODE_KEY (LiteLLM) and LITELLM_API_KEY (opencode) are the same virtual key of LiteLLM.
 SECRET_SPECS="postgres.env:POSTGRES_PASSWORD postgres.env:LITELLM_DB_PASSWORD
 litellm.env:DATABASE_PASSWORD litellm.env:LITELLM_MASTER_KEY litellm.env:LITELLM_SALT_KEY
-opencode.env:LM_API_TOKEN opencode.env:OPENCODE_PASSWORD opencode.env:CLOUDFLARE_ACCOUNT_ID
-opencode.env:CLOUDFLARE_API_TOKEN"
+litellm.env:LITELLM_OPENCODE_KEY opencode.env:OPENCODE_PASSWORD opencode.env:LITELLM_API_KEY"
+# Names that config/secrets.env cannot give to LITELLM_EXTRA_VARIABLES: the names of the stack and of compose.yaml.
+RESERVED_VARIABLES="VAULT_HOME LITELLM_EXTRA_VARIABLES HOME PATH DATABASE_HOST DATABASE_PORT DATABASE_USERNAME
+DATABASE_NAME STORE_MODEL_IN_DB LITELLM_URL"
 SECRET_FILES="postgres.env litellm.env opencode.env"
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -104,12 +110,18 @@ for device in $DEVICES; do
     [[ -e "$device" ]] || echo "prepare: warning: the device $device does not exist: gustav_audio_service does not start" >&2
 done
 
-# The host operation service: the security scanner calls it when the override mounts its socket folder.
-if [[ -n "$override" ]] && grep -q '/run/gustav' "$override"; then
-    [[ -S "$HOSTOPS_SOCKET" ]] || fail "the socket $HOSTOPS_SOCKET of hostops does not exist: install gustav-hostops"
-    read_user "$GUSTAV_USER" test -w "$HOSTOPS_SOCKET" \
-        || fail "the service user ${GUSTAV_USER:-$(id -un)} cannot write to $HOSTOPS_SOCKET"
-fi
+# The socket folder of hostops and of the credential daemon: compose.yaml mounts it into the gustav services that call
+# them. Without it, these services do not start.
+# A missing socket gives a warning: Docker then cannot make the containers that mount the folder, and
+# docker compose up fails.
+for socket in "$HOSTOPS_SOCKET" "$DAEMON_SOCKET"; do
+    if [[ ! -S "$socket" ]]; then
+        echo "prepare: warning: the socket $socket does not exist: install gustav-hostops and" \
+            "maya-creds-vaultkeeper-daemon, else docker compose up fails or the gustav services fail" >&2
+    elif ! read_user "$GUSTAV_USER" test -w "$socket"; then
+        fail "the service user ${GUSTAV_USER:-$(id -un)} cannot write to $socket"
+    fi
+done
 
 # The workspaces of gustav_claude_server: GUSTAV_CLAUDE_SERVER_WORKSPACES of its config.env, else its data folder.
 CLAUDE_CONFIG_ENV="$GUSTAV_CONFIG_HOME/gustav_claude_server/config.env"
@@ -125,18 +137,37 @@ OPENCODE_WORKSPACE="$OPENCODE_HOME_DIR/workspace"
 # its files below config/<folder>. compose.yaml gives it as a label: a changed file changes the configuration of the
 # container, and docker compose up -d makes the container again. A change of an env file needs no checksum: Compose
 # puts the content of each env_file into the configuration of the container and makes it again on a change.
+# The host can give its own configuration of LiteLLM: config/litellm/config.yaml of the host folder replaces the file of
+# the bundle, and its checksum is part of the checksum of LiteLLM.
+HOST_LITELLM_CONFIG=""
+if [[ -n "$override_dir" && -f "$override_dir/config/litellm/config.yaml" ]]; then
+    HOST_LITELLM_CONFIG="$override_dir/config/litellm/config.yaml"
+    [[ -r "$HOST_LITELLM_CONFIG" ]] || fail "the user $(id -un) cannot read $HOST_LITELLM_CONFIG"
+fi
+# config_source FILE: the source of FILE, a path below config/ of the bundle, e.g. ./litellm/config.yaml.
+config_source() {
+    if [[ "$1" == "./litellm/config.yaml" && -n "$HOST_LITELLM_CONFIG" ]]; then
+        printf '%s' "$HOST_LITELLM_CONFIG"
+    else
+        printf '%s' "$PROJECT/config/$1"
+    fi
+}
 config_hash() {  # config_hash FOLDER
-    (cd "$PROJECT/config/$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) \
-        | sha256sum | cut -c1-16
+    local file digest
+    (cd "$PROJECT/config/$1" && find . -type f -print0 | LC_ALL=C sort -z) | while IFS= read -r -d '' file; do
+        digest="$(sha256sum < "$(config_source "./$1/${file#./}")")" || exit 1
+        printf '%s  %s\n' "${digest%% *}" "$file"
+    done | sha256sum | cut -c1-16
 }
 GUSTAV_TUNNEL_CONFIG_HASH="$(config_hash gustav_tunnel)"
 LITELLM_CONFIG_HASH="$(config_hash litellm)"
+LITELLM_KEYS_CONFIG_HASH="$(config_hash litellm_keys)"
 POSTGRES_CONFIG_HASH="$(config_hash postgres)"
 
 VARS="GUSTAV_UID GUSTAV_GID GUSTAV_CONFIG_HOME GUSTAV_DATA_HOME GUSTAV_STATE_HOME GUSTAV_CACHE_HOME
 OPENCODE_UID OPENCODE_GID OPENCODE_CONFIG_HOME OPENCODE_DATA_HOME OPENCODE_STATE_HOME OPENCODE_CACHE_HOME
 OPENCODE_WORKSPACE RENDER_GID GUSTAV_CLAUDE_SERVER_WORKSPACES
-GUSTAV_TUNNEL_CONFIG_HASH LITELLM_CONFIG_HASH POSTGRES_CONFIG_HASH"
+GUSTAV_TUNNEL_CONFIG_HASH LITELLM_CONFIG_HASH LITELLM_KEYS_CONFIG_HASH POSTGRES_CONFIG_HASH"
 VARS="$(echo $VARS)"
 
 # --- Grants: the check before each change -----------------------------------------------------------------------
@@ -170,7 +201,11 @@ done
 # of maya-creds and writes the secrets files. It gives
 #   VAULT_HOME=<the vault home on this host>
 #   <VARIABLE>=<system>|<key>    for each variable of SECRET_SPECS
-# DATABASE_PASSWORD (LiteLLM) and LITELLM_DB_PASSWORD (PostgreSQL) must give the same system and key.
+#   LITELLM_EXTRA_VARIABLES=<NAME> ...   optional: more variables of litellm.env, e.g. the API keys of the providers
+#                                that the configuration of LiteLLM names as os.environ/<NAME>; each needs a
+#                                <NAME>=<system>|<key> line too
+# DATABASE_PASSWORD (LiteLLM) and LITELLM_DB_PASSWORD (PostgreSQL) must give the same system and key, and so must
+# LITELLM_OPENCODE_KEY (LiteLLM) and LITELLM_API_KEY (opencode).
 # Without it, the host puts the secrets files into the deploy folder by hand; the script lists each missing file and
 # each missing variable.
 SECRETS_ENV="${override_dir:+$override_dir/config/secrets.env}"
@@ -191,6 +226,15 @@ if [[ -n "$SECRETS_ENV" && -f "$SECRETS_ENV" ]]; then
     use_vault=1
     VAULT_HOME="$(config_value VAULT_HOME "$SECRETS_ENV")"
     [[ -n "$VAULT_HOME" ]] || fail "VAULT_HOME is not set in $SECRETS_ENV"
+    extra_variables="$(config_value LITELLM_EXTRA_VARIABLES "$SECRETS_ENV")"
+    for variable in $extra_variables; do
+        [[ "$variable" =~ ^[A-Z][A-Z0-9_]*$ ]] \
+            || fail "$SECRETS_ENV: LITELLM_EXTRA_VARIABLES: '$variable' is not a name"
+        # The names of the stack, and each name that the list gave before.
+        [[ " $(echo $RESERVED_VARIABLES) " != *" $variable "* && " $(echo $SECRET_SPECS) " != *":$variable "* ]] \
+            || fail "$SECRETS_ENV: LITELLM_EXTRA_VARIABLES: the stack uses $variable, or the list names it twice"
+        SECRET_SPECS+=" litellm.env:$variable"
+    done
     missing_config=""
     for spec in $SECRET_SPECS; do
         variable="${spec#*:}"
@@ -201,6 +245,8 @@ if [[ -n "$SECRETS_ENV" && -f "$SECRETS_ENV" ]]; then
     [[ -z "$missing_config" ]] || fail "$SECRETS_ENV lacks these lines:"$'\n'"${missing_config%$'\n'}"
     [[ "$(config_value DATABASE_PASSWORD "$SECRETS_ENV")" == "$(config_value LITELLM_DB_PASSWORD "$SECRETS_ENV")" ]] \
         || fail "$SECRETS_ENV: DATABASE_PASSWORD and LITELLM_DB_PASSWORD must give the same system and key"
+    [[ "$(config_value LITELLM_OPENCODE_KEY "$SECRETS_ENV")" == "$(config_value LITELLM_API_KEY "$SECRETS_ENV")" ]] \
+        || fail "$SECRETS_ENV: LITELLM_OPENCODE_KEY and LITELLM_API_KEY must give the same system and key"
     if [[ $dry -eq 1 ]]; then
         echo "prepare: would check each system and key of $SECRETS_ENV in the vault home $VAULT_HOME"
     else
@@ -317,8 +363,9 @@ read_user "$GUSTAV_USER" test -s "$GUSTAV_CONFIG_HOME/livekit/keys.yaml" \
     || echo "prepare: warning: $GUSTAV_CONFIG_HOME/livekit/keys.yaml is missing or empty: livekit does not start" >&2
 
 # --- Deploy folder ----------------------------------------------------------------------------------------------
-# The default configurations of the tunnel and of LiteLLM, and the init script of PostgreSQL, are files of the bundle:
-# the containers mount them from the deploy folder. They hold no host value.
+# The default configurations of the tunnel and of LiteLLM, the key script of LiteLLM and the init script of PostgreSQL
+# are files of the bundle: the containers mount them from the deploy folder. They hold no host value. The configuration
+# of LiteLLM of the host folder replaces the default.
 act mkdir -p "$DEPLOY_DIR/postgres"
 act cp "$PROJECT/compose.yaml" "$DEPLOY_DIR/compose.yaml"
 if [[ -n "$override" ]]; then
@@ -329,12 +376,13 @@ fi
 # The files are changed in place: a running container keeps its bind mount of each file and folder. A file that the
 # bundle no longer has is removed.
 sync_config() {
-    local file target
+    local file target source
     mkdir -p "$DEPLOY_DIR/config"
     while IFS= read -r -d '' file; do
         target="$DEPLOY_DIR/config/${file#./}"
+        source="$(config_source "$file")"
         mkdir -p "$(dirname "$target")"
-        cmp -s "$PROJECT/config/$file" "$target" || cp "$PROJECT/config/$file" "$target"
+        cmp -s "$source" "$target" || cp "$source" "$target"
         # A change of the mode only is applied too.
         chmod --reference="$PROJECT/config/$file" "$target"
     done < <(cd "$PROJECT/config" && find . -type f -print0)
@@ -345,7 +393,7 @@ sync_config() {
     chmod -R a+rX "$DEPLOY_DIR/config"
 }
 if [[ $dry -eq 1 ]]; then
-    echo "prepare: would update $DEPLOY_DIR/config from the bundle"
+    echo "prepare: would update $DEPLOY_DIR/config from the bundle${HOST_LITELLM_CONFIG:+ and $HOST_LITELLM_CONFIG}"
 else
     sync_config
 fi

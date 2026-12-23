@@ -16,6 +16,7 @@ One Docker Compose stack for the gustav services and their companion containers.
 | `gustav_tunnel` | `haproxy` | `gustav`, `agents` | `127.0.0.1:4096`, `127.0.0.1:38443`, `127.0.0.1:38445` |
 | `webdav` | `drakkan/sftpgo`, only WebDAV on (port 10080 in the networks) | `gustav`, `agents` | — |
 | `litellm` | `ghcr.io/berriai/litellm` (port 4000 in the networks) | `edge`, `agents`, `gustav` | — |
+| `litellm_keys` | `ghcr.io/berriai/litellm`: runs once at each start, makes the virtual key of opencode | `gustav` | — |
 | `postgres` | `postgres` | `gustav` | — |
 
 `compose.yaml` pins each image version. The networks:
@@ -51,10 +52,18 @@ The folder of `compose.override.yaml` holds the values of the host:
 
 | File | Content |
 | --- | --- |
-| `compose.override.yaml` | The additions of the host, e.g. the socket folder `/run/gustav` for the services that use the host operation service or the credential daemon |
+| `compose.override.yaml` | The additions of the host, e.g. a network or a disk |
 | `config/service.env` | `SERVICE_USER`: the service user of the stack. `OPENCODE_SERVICE_USER`: the service user of opencode |
 | `config/secrets.env` | Optional. `VAULT_HOME` and the system and key of each secret, see "Secrets" |
+| `config/litellm/config.yaml` | Optional. The configuration of LiteLLM, see "LiteLLM" |
 | `grants/<service>/<daemon>-grants.override.yaml` | The grants of the host for each service at `hostops` and at the credential daemon |
+
+### Socket folder
+
+The Agent Broker, the Claude server, Voice Code and the security scanner mount `/run/gustav` read-only: the sockets of
+the host operation service `hostops` (package `gustav-hostops`) and of the credential daemon
+`maya-creds-vaultkeeper-daemon`. Install both before the first deploy: without the folder, Docker cannot make these
+containers and `docker compose up` fails. `prepare.sh` warns about each missing socket.
 
 ### Grants
 
@@ -75,14 +84,16 @@ the files as that user.
 | File | Variables |
 | --- | --- |
 | `postgres.env` | `POSTGRES_PASSWORD`: the superuser password. `LITELLM_DB_PASSWORD`: the password of the database user of LiteLLM |
-| `litellm.env` | `DATABASE_PASSWORD`: the same password as `LITELLM_DB_PASSWORD`. `LITELLM_MASTER_KEY`. `LITELLM_SALT_KEY` |
-| `opencode.env` | `LM_API_TOKEN`, `OPENCODE_PASSWORD`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` |
+| `litellm.env` | `DATABASE_PASSWORD`: the same password as `LITELLM_DB_PASSWORD`. `LITELLM_MASTER_KEY`. `LITELLM_SALT_KEY`. `LITELLM_OPENCODE_KEY`: the virtual key of opencode. The variables of `LITELLM_EXTRA_VARIABLES` |
+| `opencode.env` | `OPENCODE_PASSWORD`. `LITELLM_API_KEY`: the same key as `LITELLM_OPENCODE_KEY` |
 
 With `config/secrets.env`, `prepare.sh` reads each secret with the vault tool `creds` of maya-creds at each deploy
 and writes the files. Its lines:
 
 - `VAULT_HOME=<the vault home on the host>`
 - `<VARIABLE>=<system>|<key>` for each variable of the table, e.g. `LITELLM_MASTER_KEY=<system>|master_key`
+- Optional: `LITELLM_EXTRA_VARIABLES=<NAME> ...`, the names of more variables of `litellm.env`, e.g. the API keys of the
+  providers. Give a `<NAME>=<system>|<key>` line for each name. A name of the stack is refused
 
 The user that deploys must be able to open the vault: its clone must be enrolled. Before it changes anything,
 `prepare.sh` lists each variable whose system or key is not in the vault.
@@ -91,10 +102,25 @@ Without `config/secrets.env`, write the files by hand: one `VARIABLE='value'` li
 
 A value must not be empty, must not hold a line end or a single quote, and must not end with a backslash. Generated
 values are URL-safe tokens, with no space. `DATABASE_PASSWORD` and `LITELLM_DB_PASSWORD` must name the same system and
-key. The master key of LiteLLM must start with
-`sk-`. The salt key of LiteLLM encrypts the model credentials in its database: never change it once it is set.
+key, and so must `LITELLM_OPENCODE_KEY` and `LITELLM_API_KEY`. The master key and the virtual key of LiteLLM must start
+with `sk-`. The salt key of LiteLLM encrypts the model credentials in its database: never change it once it is set.
 PostgreSQL uses its two passwords only at the first start, with an empty data folder: then it makes the database and
 the user of LiteLLM. To change a password later, change it in PostgreSQL and in the secrets.
+
+### LiteLLM
+
+The bundle has an empty default configuration. A host that gives `config/litellm/config.yaml` in its host folder
+replaces it: `prepare.sh` copies the file into the deploy folder at each deploy, and a change makes the container
+again. The file can define the credentials of the providers (`credential_list`) and the models (`model_list`), and
+name each secret as `os.environ/<NAME>` of `LITELLM_EXTRA_VARIABLES`. The UI can add more models: LiteLLM keeps them in
+its database (`STORE_MODEL_IN_DB`).
+
+The service `litellm_keys` runs once at each start of the stack, after LiteLLM is healthy. It makes the virtual key
+`opencode` with the value of `LITELLM_OPENCODE_KEY`, or updates it: the key may use the models of the access group
+`opencode`. Give each model for opencode `model_info: {access_groups: [opencode]}`. opencode reaches LiteLLM at
+`http://litellm:4000/v1` with `LITELLM_API_KEY`. A key with the alias `opencode` and another value is replaced, e.g.
+after a new value in the vault. `docker compose up -d` does not report the result of `litellm_keys`: check it with
+`docker wait litellm_keys` (0: done) and `docker logs litellm_keys`. The key needs at least 16 characters.
 
 ### Files of the host
 
@@ -136,7 +162,8 @@ the first release, set the package to public once in the package settings on Git
 
 - `compose.yaml`: the stack.
 - `prepare.sh`: the preparation of a deploy.
-- `config/`: the default configurations: the tunnel, LiteLLM, and the init script of the database of LiteLLM.
+- `config/`: the default configurations: the tunnel, LiteLLM, the key script of LiteLLM, and the init script of the
+  database of LiteLLM.
 - `grants/<service>/`: the grants files of each service.
 - `opencode/Dockerfile`: the image of opencode.
 - `.github/workflows/`: the tests and the release.

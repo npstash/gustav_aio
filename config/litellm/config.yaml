@@ -1,4 +1,5 @@
-# The default configuration of LiteLLM in the stack. LiteLLM keeps the models in the database: STORE_MODEL_IN_DB of
-# compose.yaml turns this on, so the file needs no setting for it.
+# The default configuration of LiteLLM in the stack: no model. A host can replace this file with
+# config/litellm/config.yaml of its host folder. LiteLLM also keeps the models of the UI in the database:
+# STORE_MODEL_IN_DB of compose.yaml.
 model_list: []
 general_settings: {}

@@ -1,5 +1,18 @@
 # Releases
 
+## 0.1.2 — 2026-12-23 — daf24d171fd7
+
+### Functional changes
+- opencode uses only LiteLLM: its env file has its virtual key of LiteLLM, `LITELLM_API_KEY`, in place of the API keys
+  of LM Studio and Cloudflare.
+- The new service `litellm_keys` makes or updates the virtual key of opencode at each start, for the models of the
+  access group `opencode`.
+- A host can give its own configuration of LiteLLM in `config/litellm/config.yaml` of its host folder, and more
+  variables of `litellm.env` from the vault with `LITELLM_EXTRA_VARIABLES`.
+- The Agent Broker, the Claude server, Voice Code and the scanner mount the socket folder `/run/gustav` of the stack;
+  the host no longer adds it.
+- LiteLLM has a healthcheck.
+
 ## 0.1.1 — 2026-12-23 — 0e64f2c74428
 
 ### Bug fixes

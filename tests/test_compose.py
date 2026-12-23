@@ -40,6 +40,7 @@ EXPECTED: dict[str, Expected] = {
                               ports=("127.0.0.1:4096:4096", "127.0.0.1:38443:38443", "127.0.0.1:38445:38445")),
     "webdav": Expected(container="webdav", networks=frozenset({"gustav", "agents"}), user=GUSTAV_USER),
     "litellm": Expected(container="litellm", networks=frozenset({"edge", "agents", "gustav"}), user=GUSTAV_USER),
+    "litellm_keys": Expected(container="litellm_keys", networks=frozenset({"gustav"}), user=GUSTAV_USER),
     "postgres": Expected(container="postgres", networks=frozenset({"gustav"}), user=GUSTAV_USER),
 }
 
@@ -183,6 +184,26 @@ def test_the_secrets_come_from_the_secrets_folder_of_the_deploy_folder(name: str
     assert env_files == [{"path": f"./secrets/{name}.env", "required": True}]
 
 
+def test_the_key_service_reads_the_secrets_of_litellm_and_waits_for_a_healthy_litellm() -> None:
+    body = RAW["litellm_keys"]
+    assert body.get("env_file") == [{"path": "./secrets/litellm.env", "required": True}]
+    assert body.get("depends_on") == {"litellm": {"condition": "service_healthy"}}
+    assert body.get("restart") == "no"
+    assert isinstance(RAW["litellm"].get("healthcheck"), dict)
+
+
+SOCKET_MOUNT = {"type": "bind", "source": "/run/gustav", "target": "/run/gustav", "read_only": True,
+                "bind": {"create_host_path": False}}
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_only_the_callers_of_hostops_and_the_credential_daemon_mount_the_socket_folder(name: str) -> None:
+    volumes = RAW[name].get("volumes") or []
+    assert isinstance(volumes, list)
+    callers = {"gustav_agent_broker", "gustav_claude_server", "gustav_voice_code", "gustav_security_scanner"}
+    assert (SOCKET_MOUNT in volumes) is (name in callers)
+
+
 def test_the_database_host_of_litellm_has_no_port() -> None:
     environment = RAW["litellm"].get("environment")
     assert isinstance(environment, dict)
@@ -203,7 +224,7 @@ def _services_with_bundled_configuration() -> list[str]:
 
 
 def test_the_bundled_configuration_is_mounted_by_the_expected_services() -> None:
-    assert _services_with_bundled_configuration() == ["gustav_tunnel", "litellm", "postgres"]
+    assert _services_with_bundled_configuration() == ["gustav_tunnel", "litellm", "litellm_keys", "postgres"]
 
 
 @pytest.mark.parametrize("name", _services_with_bundled_configuration())

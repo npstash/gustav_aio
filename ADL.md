@@ -21,3 +21,8 @@
 - 20261223-05 Nestor 5b5e6eba47fa Without the vault configuration, prepare.sh writes no secret, lists each missing secrets file with its variables and stops the deploy
 - 20261223-06 Nestor 5b5e6eba47fa A checksum of the bundled configuration of each container is a label of the container, so a deploy makes again the containers whose configuration changed
 - 20261223-07 Nestor 5b5e6eba47fa prepare.sh keeps the secrets before their move in a private folder beside the deploy folder, never in the temporary folder of the system
+- 20261223-08 Nestor daf24d171fd7 opencode uses only LiteLLM, with a virtual key of its own for the models of the access group opencode
+- 20261223-09 Nestor daf24d171fd7 The value of the virtual key of opencode comes from the vault; the service litellm_keys makes or updates the key at each start of the stack
+- 20261223-10 Nestor daf24d171fd7 The host can give the configuration of LiteLLM in its host folder, in place of the default of the bundle
+- 20261223-11 Nestor daf24d171fd7 LITELLM_EXTRA_VARIABLES of secrets.env names more variables of litellm.env from the vault; a name of the stack is refused
+- 20261223-12 Nestor daf24d171fd7 compose.yaml mounts /run/gustav into the gustav services that call hostops or the credential daemon

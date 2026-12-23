@@ -19,8 +19,8 @@ SERVICES_WITH_GRANTS = ("gustav_agent_broker", "gustav_claude_server", "gustav_a
                         "gustav_security_scanner")
 SECRET_VARIABLES: dict[str, tuple[str, ...]] = {
     "postgres.env": ("POSTGRES_PASSWORD", "LITELLM_DB_PASSWORD"),
-    "litellm.env": ("DATABASE_PASSWORD", "LITELLM_MASTER_KEY", "LITELLM_SALT_KEY"),
-    "opencode.env": ("LM_API_TOKEN", "OPENCODE_PASSWORD", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"),
+    "litellm.env": ("DATABASE_PASSWORD", "LITELLM_MASTER_KEY", "LITELLM_SALT_KEY", "LITELLM_OPENCODE_KEY"),
+    "opencode.env": ("OPENCODE_PASSWORD", "LITELLM_API_KEY"),
 }
 
 ID_SHIM = """#!/bin/sh
@@ -80,9 +80,8 @@ def _secrets_env(sandbox: Sandbox, overrides: dict[str, str]) -> None:
     vault.mkdir(exist_ok=True)
     keys = {"POSTGRES_PASSWORD": "Postgres admin|password", "LITELLM_DB_PASSWORD": "LiteLLM database|password",
             "DATABASE_PASSWORD": "LiteLLM database|password", "LITELLM_MASTER_KEY": "LiteLLM keys|master_key",
-            "LITELLM_SALT_KEY": "LiteLLM keys|salt_key", "LM_API_TOKEN": "LM Studio|token",
-            "OPENCODE_PASSWORD": "OpenCode|password", "CLOUDFLARE_ACCOUNT_ID": "Cloudflare|token",
-            "CLOUDFLARE_API_TOKEN": "Cloudflare|token"} | overrides
+            "LITELLM_SALT_KEY": "LiteLLM keys|salt_key", "LITELLM_OPENCODE_KEY": "LiteLLM opencode|token",
+            "OPENCODE_PASSWORD": "OpenCode|password", "LITELLM_API_KEY": "LiteLLM opencode|token"} | overrides
     lines = [f"VAULT_HOME={vault}"] + [f"{name}={value}" for name, value in keys.items()]
     (sandbox.host / "config" / "secrets.env").write_text(data="\n".join(lines) + "\n", encoding="utf-8")
 
@@ -193,18 +192,19 @@ def test_without_the_vault_an_empty_value_is_listed(sandbox: Sandbox, value: str
 def test_a_dry_run_without_the_vault_lists_the_missing_files_and_changes_nothing(sandbox: Sandbox) -> None:
     run = _run(sandbox, "--dry-run")
     assert run.code == 0, run.output
-    assert "opencode.env: LM_API_TOKEN" in run.output
+    assert "opencode.env: OPENCODE_PASSWORD LITELLM_API_KEY" in run.output
     assert not (sandbox.home / "containers").exists()
 
 
 def test_a_missing_line_of_secrets_env_is_listed_before_any_change(sandbox: Sandbox) -> None:
     _secrets_env(sandbox=sandbox, overrides={})
     path = sandbox.host / "config" / "secrets.env"
-    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("LM_API_TOKEN=")]
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines()
+             if not line.startswith("OPENCODE_PASSWORD=")]
     path.write_text(data="\n".join(lines) + "\n", encoding="utf-8")
     run = _run(sandbox)
     assert run.code == 1, run.output
-    assert "LM_API_TOKEN=<system>|<key>" in run.output
+    assert "OPENCODE_PASSWORD=<system>|<key>" in run.output
     assert not (sandbox.home / "containers").exists()
 
 
@@ -214,6 +214,69 @@ def test_different_references_of_the_litellm_database_password_stop_the_run(sand
     assert run.code == 1, run.output
     assert "DATABASE_PASSWORD and LITELLM_DB_PASSWORD" in run.output
     assert not (sandbox.home / "containers").exists()
+
+
+def test_different_references_of_the_opencode_key_stop_the_run(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={"LITELLM_API_KEY": "Other|token"})
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "LITELLM_OPENCODE_KEY and LITELLM_API_KEY" in run.output
+    assert not (sandbox.home / "containers").exists()
+
+
+EXTRA = {"LITELLM_EXTRA_VARIABLES": "LMSTUDIO_API_KEY CLOUDFLARE_ACCOUNT_ID",
+         "LMSTUDIO_API_KEY": "LM Studio|token", "CLOUDFLARE_ACCOUNT_ID": "Cloudflare|token"}
+
+
+def test_the_extra_variables_of_litellm_are_written_into_its_secrets_file(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides=EXTRA)
+    run = _run(sandbox)
+    assert run.code == 0, run.output
+    assert MARKER not in run.output
+    litellm = (sandbox.deploy / "secrets" / "litellm.env").read_text(encoding="utf-8")
+    assert "\nLMSTUDIO_API_KEY='LM Studio-token-" in litellm
+    assert "\nCLOUDFLARE_ACCOUNT_ID='Cloudflare-token-" in litellm
+    assert "LMSTUDIO_API_KEY" not in (sandbox.deploy / "secrets" / "opencode.env").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("names",
+                         ["LITELLM_MASTER_KEY", "DATABASE_HOST", "lower_case", "LMSTUDIO_API_KEY LMSTUDIO_API_KEY"])
+def test_an_extra_variable_with_a_used_or_invalid_name_stops_the_run(sandbox: Sandbox, names: str) -> None:
+    _secrets_env(sandbox=sandbox, overrides=EXTRA | {"LITELLM_EXTRA_VARIABLES": names})
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "LITELLM_EXTRA_VARIABLES" in run.output
+    assert not (sandbox.home / "containers").exists()
+
+
+def test_an_extra_variable_without_its_line_is_listed_before_any_change(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={"LITELLM_EXTRA_VARIABLES": "LMSTUDIO_API_KEY"})
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "LMSTUDIO_API_KEY=<system>|<key>" in run.output
+    assert not (sandbox.home / "containers").exists()
+
+
+def test_the_litellm_configuration_of_the_host_replaces_the_default(sandbox: Sandbox, tmp_path: Path) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    project = _project_copy(tmp_path=tmp_path)
+    assert _run_project(sandbox=sandbox, project=project).code == 0
+    first = _hashes(sandbox=sandbox)
+    host_config = sandbox.host / "config" / "litellm" / "config.yaml"
+    host_config.parent.mkdir(parents=True)
+    host_config.write_text(data="model_list: []\n# host\n", encoding="utf-8")
+    run = _run_project(sandbox=sandbox, project=project)
+    assert run.code == 0, run.output
+    deployed = sandbox.deploy / "config" / "litellm" / "config.yaml"
+    assert deployed.read_text(encoding="utf-8") == "model_list: []\n# host\n"
+    second = _hashes(sandbox=sandbox)
+    assert second["LITELLM_CONFIG_HASH"] != first["LITELLM_CONFIG_HASH"]
+    assert second["LITELLM_KEYS_CONFIG_HASH"] == first["LITELLM_KEYS_CONFIG_HASH"]
+    host_config.unlink()
+    assert _run_project(sandbox=sandbox, project=project).code == 0
+    assert deployed.read_text(encoding="utf-8") == (project / "config" / "litellm" / "config.yaml").read_text(
+        encoding="utf-8")
+    assert _hashes(sandbox=sandbox) == first
 
 
 def test_an_unreadable_secrets_file_stops_the_run(sandbox: Sandbox) -> None:
@@ -226,19 +289,19 @@ def test_an_unreadable_secrets_file_stops_the_run(sandbox: Sandbox) -> None:
 
 
 def test_each_absent_secret_of_the_vault_is_listed_before_any_change(sandbox: Sandbox) -> None:
-    _secrets_env(sandbox=sandbox, overrides={"LM_API_TOKEN": "Absent system|token",
+    _secrets_env(sandbox=sandbox, overrides={"OPENCODE_PASSWORD": "Absent system|token",
                                              "LITELLM_SALT_KEY": "LiteLLM keys|no_such_key"})
     run = _run(sandbox)
     assert run.code == 1, run.output
-    assert "LM_API_TOKEN" in run.output and "LITELLM_SALT_KEY" in run.output
+    assert "OPENCODE_PASSWORD" in run.output and "LITELLM_SALT_KEY" in run.output
     assert "unknown system" in run.output
     assert not (sandbox.home / "containers").exists()
 
 
 def test_a_key_with_a_space_and_only_the_first_secrets_line_count(sandbox: Sandbox) -> None:
-    _secrets_env(sandbox=sandbox, overrides={"LM_API_TOKEN": "LM Studio|key with space"})
+    _secrets_env(sandbox=sandbox, overrides={"OPENCODE_PASSWORD": "OpenCode|key with space"})
     assert _run(sandbox).code == 0
-    _secrets_env(sandbox=sandbox, overrides={"LM_API_TOKEN": "LM Studio|keys"})
+    _secrets_env(sandbox=sandbox, overrides={"OPENCODE_PASSWORD": "OpenCode|keys"})
     run = _run(sandbox)
     assert run.code == 1, run.output
     assert "has no key 'keys'" in run.output
@@ -409,7 +472,7 @@ def test_an_unknown_variable_of_a_grants_file_stops_the_run_before_any_change(sa
 
 
 HASH_VARIABLES: dict[str, str] = {"gustav_tunnel": "GUSTAV_TUNNEL_CONFIG_HASH", "litellm": "LITELLM_CONFIG_HASH",
-                                  "postgres": "POSTGRES_CONFIG_HASH"}
+                                  "litellm_keys": "LITELLM_KEYS_CONFIG_HASH", "postgres": "POSTGRES_CONFIG_HASH"}
 
 
 def _project_copy(tmp_path: Path) -> Path:
@@ -452,7 +515,7 @@ def test_the_config_hashes_are_stable_and_change_only_for_the_changed_container(
     assert _run_project(sandbox=sandbox, project=project).code == 0
     second = _hashes(sandbox=sandbox)
     assert second["LITELLM_CONFIG_HASH"] != first["LITELLM_CONFIG_HASH"]
-    for name in ("GUSTAV_TUNNEL_CONFIG_HASH", "POSTGRES_CONFIG_HASH"):
+    for name in ("GUSTAV_TUNNEL_CONFIG_HASH", "LITELLM_KEYS_CONFIG_HASH", "POSTGRES_CONFIG_HASH"):
         assert second[name] == first[name]
 
 

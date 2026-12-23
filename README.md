@@ -39,8 +39,9 @@ The deploy script of the host then runs `docker compose up -d` in the deploy fol
 `prepare.sh` runs as the user that deploys. This user must be in the group `docker` and must run commands as each
 service user with `sudo -n`. The host needs `python3`. `prepare.sh --dry-run` shows the steps and changes nothing.
 
-`prepare.sh` checks the values of the host before it changes anything. Its exit code 3 means that a secrets file is
-missing: the output lists each missing file with its variables, and the deploy must stop.
+`prepare.sh` checks the values of the host, the grants files and the secrets, and reads each secret, before it changes
+anything: its exit code 1 means that nothing is changed. Its exit code 3 means that a secrets file or a variable in it is
+missing: the output lists each missing file and variable by name, and the deploy must stop.
 
 ### Host folder
 
@@ -86,7 +87,9 @@ The user that deploys must be able to open the vault: its clone must be enrolled
 
 Without `config/secrets.env`, write the files by hand: one `VARIABLE='value'` line each.
 
-A value must not be empty and must not hold a line end or a single quote. The master key of LiteLLM must start with
+A value must not be empty, must not hold a line end or a single quote, and must not end with a backslash. Generated
+values are URL-safe tokens, with no space. `DATABASE_PASSWORD` and `LITELLM_DB_PASSWORD` must name the same system and
+key. The master key of LiteLLM must start with
 `sk-`. The salt key of LiteLLM encrypts the model credentials in its database: never change it once it is set.
 PostgreSQL uses its two passwords only at the first start, with an empty data folder: then it makes the database and
 the user of LiteLLM. To change a password later, change it in PostgreSQL and in the secrets.

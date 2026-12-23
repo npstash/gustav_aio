@@ -356,7 +356,8 @@ services:
         required: true
     environment:
       HOME: /home/litellm
-      # LiteLLM makes its database URL from these values and DATABASE_PASSWORD; it encodes each value for the URL.
+      # LiteLLM makes its database URL from these values and DATABASE_PASSWORD. It encodes the user, the password and the
+      # name with quote_plus, which turns a space into "+": a generated password has no space.
       DATABASE_HOST: postgres:5432
       DATABASE_USERNAME: litellm
       DATABASE_NAME: litellm

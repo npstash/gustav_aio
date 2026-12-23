@@ -9,13 +9,14 @@
 #   config/secrets.env    optional: the vault home and the system and key of each secret (see "Secrets")
 #   grants/<service>/     the grants files of the host: <daemon>-grants.override.yaml
 #
-# The script checks the values of the host first. Then it makes the host folders of each service, copies compose.yaml
-# and the files of the bundle into the deploy folder ${HOME}/containers/gustav_aio/, writes .env, the grants files of
-# each service and the secrets files. It changes no host folder or file that exists, except the files of the deploy
-# folder.
+# The script checks the values of the host, the grants files and the secrets first, and reads each secret of the vault
+# into a private temporary folder. Then it makes the host folders of each service, copies compose.yaml and the files of
+# the bundle into the deploy folder ${HOME}/containers/gustav_aio/, writes .env and the grants files of each service, and
+# moves the secrets files into place last. It changes no host folder or file that exists, except the files of the
+# deploy folder.
 #
-# Exit codes: 0 done; 1 a value of the host is wrong, nothing is changed; 3 a secrets file is missing: the deploy must
-# stop, the output lists each missing file and its variables.
+# Exit codes: 0 done; 1 a value of the host, a grants file or a secret is wrong, nothing is changed; 3 a secrets file
+# or a variable in it is missing: the deploy must stop, the output lists each missing file and variable by name.
 set -euo pipefail
 
 STACK="gustav_aio"
@@ -124,14 +125,54 @@ OPENCODE_UID OPENCODE_GID OPENCODE_CONFIG_HOME OPENCODE_DATA_HOME OPENCODE_STATE
 OPENCODE_WORKSPACE RENDER_GID GUSTAV_CLAUDE_SERVER_WORKSPACES"
 VARS="$(echo $VARS)"
 
+# --- Grants: the check before each change -----------------------------------------------------------------------
+# grants_source SERVICE NAME: the source of a grants file, or nothing. The override files come from the host folder.
+grants_source() {
+    if [[ "$2" == *.override.yaml ]]; then
+        printf '%s' "${override_dir:+$override_dir/grants/$1/$2}"
+    else
+        printf '%s' "$PROJECT/grants/$1/$2"
+    fi
+}
+# grants_names FILE: the names of the ${NAME} variables of FILE.
+grants_names() { { grep -o '\${[A-Za-z_][A-Za-z0-9_]*}' "$1" || true; } | sed 's/^\${//; s/}$//' | sort -u; }
+missing_grants=""
+for service in $GRANT_SERVICES; do
+    for daemon in $DAEMONS; do
+        for name in "$daemon-grants.yaml" "$daemon-grants.override.yaml"; do
+            source="$(grants_source "$service" "$name")"
+            [[ -n "$source" && -f "$source" ]] || continue
+            for variable in $(grants_names "$source"); do
+                [[ " $VARS " == *" $variable "* && -n "${!variable}" ]] \
+                    || missing_grants+="  $source: \${$variable} has no value in .env"$'\n'
+            done
+        done
+    done
+done
+[[ -z "$missing_grants" ]] || fail "these grants files use unknown variables:"$'\n'"${missing_grants%$'\n'}"
+
 # --- Secrets: the check before each change ---------------------------------------------------------------------
 # config/secrets.env of the host folder is optional. With it, this script reads each secret with the vault tool creds
 # of maya-creds and writes the secrets files. It gives
 #   VAULT_HOME=<the vault home on this host>
 #   <VARIABLE>=<system>|<key>    for each variable of SECRET_SPECS
-# Without it, the host puts the secrets files into the deploy folder by hand; the script lists each missing file.
+# DATABASE_PASSWORD (LiteLLM) and LITELLM_DB_PASSWORD (PostgreSQL) must give the same system and key.
+# Without it, the host puts the secrets files into the deploy folder by hand; the script lists each missing file and
+# each missing variable.
 SECRETS_ENV="${override_dir:+$override_dir/config/secrets.env}"
 use_vault=0
+# system_keys SYSTEM: the names of the keys of SYSTEM, one in each line. get-system shows no value. The message of the
+# first failure of the vault tool goes into the file $vault_errors.
+system_keys() {
+    local output
+    if ! output="$(creds --vault-home "$VAULT_HOME" get-system "$1" 2>"$vault_errors.last")"; then
+        [[ -s "$vault_errors" ]] || head -n 3 "$vault_errors.last" > "$vault_errors"
+        return 0
+    fi
+    # Only the first field line "secrets:"; the keys are separated by commas.
+    awk 'sub(/^[[:space:]]*secrets:[[:space:]]*/, "") { n = split($0, keys, ","); for (i = 1; i <= n; i++) {
+             key = keys[i]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", key); if (key != "") print key }; exit }' <<< "$output"
+}
 if [[ -n "$SECRETS_ENV" && -f "$SECRETS_ENV" ]]; then
     use_vault=1
     VAULT_HOME="$(config_value VAULT_HOME "$SECRETS_ENV")"
@@ -144,23 +185,28 @@ if [[ -n "$SECRETS_ENV" && -f "$SECRETS_ENV" ]]; then
             || missing_config+="  $variable=<system>|<key>"$'\n'
     done
     [[ -z "$missing_config" ]] || fail "$SECRETS_ENV lacks these lines:"$'\n'"${missing_config%$'\n'}"
+    [[ "$(config_value DATABASE_PASSWORD "$SECRETS_ENV")" == "$(config_value LITELLM_DB_PASSWORD "$SECRETS_ENV")" ]] \
+        || fail "$SECRETS_ENV: DATABASE_PASSWORD and LITELLM_DB_PASSWORD must give the same system and key"
     if [[ $dry -eq 1 ]]; then
         echo "prepare: would check each system and key of $SECRETS_ENV in the vault home $VAULT_HOME"
     else
         command -v creds >/dev/null || fail "the vault tool creds of maya-creds is not installed"
         [[ -d "$VAULT_HOME" ]] || fail "the vault home $VAULT_HOME does not exist"
-        # get-system shows the names of the keys of a system, no value.
+        vault_errors="$(mktemp)"
         missing_vault=""
         for spec in $SECRET_SPECS; do
             variable="${spec#*:}"
             reference="$(config_value "$variable" "$SECRETS_ENV")"
             system="${reference%|*}" key="${reference##*|}"
-            keys="$(creds --vault-home "$VAULT_HOME" get-system "$system" 2>/dev/null \
-                | sed -n 's/^[[:space:]]*secrets:[[:space:]]*//p' | tr ',' '\n' | tr -d ' ')" || keys=""
-            grep -qx -- "$key" <<< "$keys" || missing_vault+="  $variable: the system '$system' has no key '$key'"$'\n'
+            system_keys "$system" | grep -qxF -- "$key" \
+                || missing_vault+="  $variable: the system '$system' has no key '$key'"$'\n'
         done
-        [[ -z "$missing_vault" ]] \
-            || fail "the vault $VAULT_HOME lacks these secrets:"$'\n'"${missing_vault%$'\n'}"
+        first_failure="$(cat "$vault_errors")"
+        rm -f "$vault_errors" "$vault_errors.last"
+        if [[ -n "$missing_vault" ]]; then
+            [[ -z "$first_failure" ]] || echo "prepare: the vault tool said:"$'\n'"$first_failure" >&2
+            fail "the vault $VAULT_HOME lacks these secrets:"$'\n'"${missing_vault%$'\n'}"
+        fi
     fi
 fi
 # Compose reads the secrets files as the user that deploys: each file that exists must be readable for it.
@@ -168,6 +214,52 @@ for file in $SECRET_FILES; do
     [[ ! -e "$SECRETS_DIR/$file" || -r "$SECRETS_DIR/$file" ]] \
         || fail "the user $(id -un) cannot read $SECRETS_DIR/$file"
 done
+
+# checked_value: copy the standard input to the standard output without its last line end. Stop for an empty value,
+# for a value with a line end or a single quote, and for a value that ends with a backslash: the env file gives each
+# value in single quotes, and Compose reads a backslash before the closing quote as an escaped quote.
+checked_value() {
+    python3 -c '
+import sys
+value = sys.stdin.read()
+value = value[:-1] if value.endswith("\n") else value
+if not value or "\n" in value or "\r" in value or "\x27" in value or value.endswith("\\"):
+    sys.exit("the value is empty, has a line end or a single quote, or ends with a backslash")
+sys.stdout.write(value)
+'
+}
+# write_value VARIABLE: write VARIABLE='<value>' of the vault.
+write_value() {
+    local variable="$1" reference system key
+    reference="$(config_value "$variable" "$SECRETS_ENV")"
+    system="${reference%|*}" key="${reference##*|}"
+    printf "%s='" "$variable"
+    creds --vault-home "$VAULT_HOME" get-secret "$system" "$key" | checked_value \
+        || { echo "prepare: the secret of $variable (system '$system', key '$key') cannot be used" >&2; return 1; }
+    printf "'\n"
+}
+
+# Read each secret now, before the first change, into a private temporary folder. A value never passes through a
+# variable of this script, an argument or the output.
+stage_dir=""
+remove_stage() { [[ -z "$stage_dir" ]] || rm -rf -- "$stage_dir"; }
+trap remove_stage EXIT
+if [[ $use_vault -eq 1 && $dry -eq 0 ]]; then
+    stage_dir="$(umask 077 && mktemp -d)"
+    for file in $SECRET_FILES; do
+        (
+            umask 077
+            {
+                echo "# Written by prepare.sh from the vault. Do not edit: run prepare.sh again."
+                for spec in $SECRET_SPECS; do
+                    [[ "${spec%%:*}" == "$file" ]] || continue
+                    # set -e does not apply in this subshell, because it is part of an || list: exit explicitly.
+                    write_value "${spec#*:}" || exit 1
+                done
+            } > "$stage_dir/$file"
+        ) || fail "no secrets file is changed"
+    done
+fi
 
 # --- Host folders -----------------------------------------------------------------------------------------------
 # mkdir -p changes no folder that exists.
@@ -242,7 +334,7 @@ for var in $VARS; do printf '  %s=%s\n' "$var" "${!var}"; done
 write_grants() {
     local source="$1" target="$2" text name pattern value
     text="$(cat "$source")"
-    for name in $({ grep -o '\${[A-Za-z_][A-Za-z0-9_]*}' "$source" || true; } | sed 's/^\${//; s/}$//' | sort -u); do
+    for name in $(grants_names "$source"); do
         [[ " $VARS " == *" $name "* && -n "${!name}" ]] || fail "$source: \${$name} has no value in .env"
         pattern="\${$name}"
         value="${!name}"
@@ -261,11 +353,7 @@ for service in $GRANT_SERVICES; do
     act mkdir -p "$DEPLOY_DIR/grants/$service"
     for daemon in $DAEMONS; do
         for name in "$daemon-grants.yaml" "$daemon-grants.override.yaml"; do
-            if [[ "$name" == *.override.yaml ]]; then
-                source="${override_dir:+$override_dir/grants/$service/$name}"
-            else
-                source="$PROJECT/grants/$service/$name"
-            fi
+            source="$(grants_source "$service" "$name")"
             if [[ -n "$source" && -f "$source" ]]; then
                 write_grants "$source" "$DEPLOY_DIR/grants/$service/$name"
             elif [[ -e "$DEPLOY_DIR/grants/$service/$name" ]]; then
@@ -279,77 +367,39 @@ done
 # The gustav services read their secrets from the credential daemon. PostgreSQL, LiteLLM and opencode get theirs from
 # the env files in the folder secrets/ of the deploy folder: owner the user that deploys, mode 600, folder mode 700.
 # Compose reads them as that user and gives each value to its container as an environment variable.
-# A value never passes through a variable of this script, an argument or the output.
 act mkdir -p "$SECRETS_DIR"
 act chmod 700 "$SECRETS_DIR"
-
-staged=""
-remove_staged() { [[ -z "$staged" ]] || rm -f $staged; }
-trap remove_staged EXIT
-
-# checked_value: copy the standard input to the standard output without its last line end. Stop for an empty value
-# and for a value with a line end or a single quote: the env file gives each value in single quotes.
-checked_value() {
-    python3 -c '
-import sys
-value = sys.stdin.read()
-value = value[:-1] if value.endswith("\n") else value
-if not value or "\n" in value or "\r" in value or "\x27" in value:
-    sys.exit("the value is empty, or it has a line end or a single quote")
-sys.stdout.write(value)
-'
-}
-# write_value VARIABLE: write VARIABLE='<value>' of the vault.
-write_value() {
-    local variable="$1" reference system key
-    reference="$(config_value "$variable" "$SECRETS_ENV")"
-    system="${reference%|*}" key="${reference##*|}"
-    printf "%s='" "$variable"
-    creds --vault-home "$VAULT_HOME" get-secret "$system" "$key" | checked_value \
-        || { echo "prepare: the secret of $variable (system '$system', key '$key') cannot be used" >&2; return 1; }
-    printf "'\n"
-}
-
 if [[ $use_vault -eq 1 ]]; then
     if [[ $dry -eq 1 ]]; then
         echo "prepare: would write $SECRET_FILES into $SECRETS_DIR from the vault home $VAULT_HOME"
     else
+        # Each read succeeded before the first change: replace the files.
         for file in $SECRET_FILES; do
-            target="$SECRETS_DIR/$file"
-            staged+=" $target.prepare.tmp"
-            (
-                umask 077
-                {
-                    echo "# Written by prepare.sh from the vault. Do not edit: run prepare.sh again."
-                    for spec in $SECRET_SPECS; do
-                        [[ "${spec%%:*}" == "$file" ]] || continue
-                        write_value "${spec#*:}"
-                    done
-                } > "$target.prepare.tmp"
-            )
+            chmod 600 "$stage_dir/$file"
+            mv -f "$stage_dir/$file" "$SECRETS_DIR/$file"
         done
-        # Each read succeeded: replace the files.
-        for file in $SECRET_FILES; do
-            chmod 600 "$SECRETS_DIR/$file.prepare.tmp"
-            mv -f "$SECRETS_DIR/$file.prepare.tmp" "$SECRETS_DIR/$file"
-        done
-        staged=""
         echo "prepare: wrote $SECRET_FILES into $SECRETS_DIR from the vault"
     fi
 fi
 
-# Each secrets file is required: without one, docker compose up fails. List each missing file with its variables.
-missing_files=""
+# Each secrets file and each of its variables is required: else docker compose up fails, or a container starts with a
+# value missing. List each missing file and each missing variable, by name.
+missing_secrets=""
 for file in $SECRET_FILES; do
-    [[ -e "$SECRETS_DIR/$file" ]] && continue
     [[ $dry -eq 1 && $use_vault -eq 1 ]] && continue
     variables=""
-    for spec in $SECRET_SPECS; do [[ "${spec%%:*}" == "$file" ]] && variables+=" ${spec#*:}"; done
-    missing_files+="  $SECRETS_DIR/$file:$variables"$'\n'
+    for spec in $SECRET_SPECS; do
+        [[ "${spec%%:*}" == "$file" ]] || continue
+        variable="${spec#*:}"
+        if [[ ! -e "$SECRETS_DIR/$file" ]] || ! grep -q "^$variable=" "$SECRETS_DIR/$file"; then
+            variables+=" $variable"
+        fi
+    done
+    [[ -z "$variables" ]] || missing_secrets+="  $SECRETS_DIR/$file:$variables"$'\n'
 done
-if [[ -n "$missing_files" ]]; then
-    echo "prepare: these secrets files are missing (owner $(id -un), mode 600, one VARIABLE='value' line each):" >&2
-    printf '%s' "$missing_files" >&2
-    echo "prepare: add config/secrets.env to the host folder, or write the files, then deploy again" >&2
+if [[ -n "$missing_secrets" ]]; then
+    echo "prepare: these secrets files or variables are missing (owner $(id -un), mode 600, one VARIABLE='value' line each):" >&2
+    printf '%s' "$missing_secrets" >&2
+    echo "prepare: add config/secrets.env to the host folder, or complete the files, then deploy again" >&2
     [[ $dry -eq 1 ]] || exit 3
 fi

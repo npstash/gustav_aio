@@ -31,17 +31,20 @@ GETENT_SHIM = """#!/bin/sh
 [ "$1" = group ] && [ "$2" = render ] && { echo "render:x:110:"; exit 0; }
 exit 2
 """
-# get-system: the keys of a system; the system "Absent system" does not exist. get-secret: a test value, or the
-# value with a single quote for the key "quoted".
+# get-system: the keys of a system; the system "Absent system" does not exist. get-secret: a test value; for the key
+# "quoted" a value with a single quote; for "backslash" a value that ends with a backslash; for "special" a value with
+# characters that the env file must keep: $, #, a space, a double quote and a backslash.
 CREDS_SHIM = f"""#!/bin/sh
 [ "$1" = --vault-home ] || exit 9
 shift 2
 case "$1" in
   get-system)
-    [ "$2" = "Absent system" ] && exit 1
-    printf '%s\\n  url:            -\\n  secrets:        password, master_key, salt_key, token, quoted\\n' "$2" ;;
+    [ "$2" = "Absent system" ] && {{ echo "error: unknown system '$2'" >&2; exit 1; }}
+    printf '%s\\n  url:            -\\n  secrets:        password, master_key, salt_key, token, quoted, backslash, special, key with space\\n  authority info: secrets: not, keys\\n' "$2" ;;
   get-secret)
     [ "$3" = quoted ] && {{ printf "it's\\n"; exit 0; }}
+    [ "$3" = backslash ] && {{ printf 'abc\\\\\\n'; exit 0; }}
+    [ "$3" = special ] && {{ printf '%s\\n' 'pa$$ #w"d\\x{MARKER}y'; exit 0; }}
     printf '%s-%s-{MARKER}\\n' "$2" "$3" ;;
   *) exit 9 ;;
 esac
@@ -152,14 +155,61 @@ def test_without_the_vault_each_missing_secrets_file_is_listed_and_the_deploy_st
     assert (sandbox.deploy / "compose.yaml").is_file()
 
 
+def _write_secrets_files(sandbox: Sandbox, skip: str) -> None:
+    for file, variables in SECRET_VARIABLES.items():
+        path = sandbox.deploy / "secrets" / file
+        path.write_text(data="".join(f"{name}='v'\n" for name in variables if name != skip), encoding="utf-8")
+        path.chmod(mode=0o600)
+
+
 def test_without_the_vault_existing_secrets_files_are_enough(sandbox: Sandbox) -> None:
     assert _run(sandbox).code == 3
-    for file in SECRET_VARIABLES:
-        path = sandbox.deploy / "secrets" / file
-        path.write_text(data="A='b'\n", encoding="utf-8")
-        path.chmod(mode=0o600)
+    _write_secrets_files(sandbox=sandbox, skip="")
     run = _run(sandbox)
     assert run.code == 0, run.output
+
+
+def test_without_the_vault_a_missing_variable_is_listed(sandbox: Sandbox) -> None:
+    assert _run(sandbox).code == 3
+    _write_secrets_files(sandbox=sandbox, skip="LITELLM_SALT_KEY")
+    run = _run(sandbox)
+    assert run.code == 3, run.output
+    assert "litellm.env: LITELLM_SALT_KEY" in run.output
+
+
+def test_a_dry_run_without_the_vault_lists_the_missing_files_and_changes_nothing(sandbox: Sandbox) -> None:
+    run = _run(sandbox, "--dry-run")
+    assert run.code == 0, run.output
+    assert "opencode.env: LM_API_TOKEN" in run.output
+    assert not (sandbox.home / "containers").exists()
+
+
+def test_a_missing_line_of_secrets_env_is_listed_before_any_change(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    path = sandbox.host / "config" / "secrets.env"
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("LM_API_TOKEN=")]
+    path.write_text(data="\n".join(lines) + "\n", encoding="utf-8")
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "LM_API_TOKEN=<system>|<key>" in run.output
+    assert not (sandbox.home / "containers").exists()
+
+
+def test_different_references_of_the_litellm_database_password_stop_the_run(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={"DATABASE_PASSWORD": "Other|password"})
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "DATABASE_PASSWORD and LITELLM_DB_PASSWORD" in run.output
+    assert not (sandbox.home / "containers").exists()
+
+
+def test_an_unreadable_secrets_file_stops_the_run(sandbox: Sandbox) -> None:
+    assert _run(sandbox).code == 3
+    _write_secrets_files(sandbox=sandbox, skip="")
+    (sandbox.deploy / "secrets" / "litellm.env").chmod(mode=0o000)
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "cannot read" in run.output
 
 
 def test_each_absent_secret_of_the_vault_is_listed_before_any_change(sandbox: Sandbox) -> None:
@@ -168,7 +218,17 @@ def test_each_absent_secret_of_the_vault_is_listed_before_any_change(sandbox: Sa
     run = _run(sandbox)
     assert run.code == 1, run.output
     assert "LM_API_TOKEN" in run.output and "LITELLM_SALT_KEY" in run.output
+    assert "unknown system" in run.output
     assert not (sandbox.home / "containers").exists()
+
+
+def test_a_key_with_a_space_and_only_the_first_secrets_line_count(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={"LM_API_TOKEN": "LM Studio|key with space"})
+    assert _run(sandbox).code == 0
+    _secrets_env(sandbox=sandbox, overrides={"LM_API_TOKEN": "LM Studio|keys"})
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "has no key 'keys'" in run.output
 
 
 def test_a_value_with_a_single_quote_stops_the_run_and_leaves_no_file(sandbox: Sandbox) -> None:
@@ -176,6 +236,95 @@ def test_a_value_with_a_single_quote_stops_the_run_and_leaves_no_file(sandbox: S
     run = _run(sandbox)
     assert run.code != 0
     assert "OPENCODE_PASSWORD" in run.output and "it's" not in run.output
-    secrets = sandbox.deploy / "secrets"
-    assert not list(secrets.glob("*.prepare.tmp"))
-    assert not list(secrets.glob("*.env"))
+    assert not (sandbox.home / "containers").exists()
+
+
+def test_a_value_that_ends_with_a_backslash_stops_the_run(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={"LITELLM_MASTER_KEY": "LiteLLM keys|backslash"})
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "LITELLM_MASTER_KEY" in run.output
+    assert not (sandbox.home / "containers").exists()
+
+
+def test_a_failed_read_keeps_the_old_secrets_files(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    assert _run(sandbox).code == 0
+    before = {path.name: path.read_text(encoding="utf-8") for path in (sandbox.deploy / "secrets").glob("*.env")}
+    compose_before = (sandbox.deploy / "compose.yaml").stat().st_mtime_ns
+    _secrets_env(sandbox=sandbox, overrides={"OPENCODE_PASSWORD": "OpenCode|quoted"})
+    assert _run(sandbox).code == 1
+    after = {path.name: path.read_text(encoding="utf-8") for path in (sandbox.deploy / "secrets").glob("*.env")}
+    assert after == before
+    assert (sandbox.deploy / "compose.yaml").stat().st_mtime_ns == compose_before
+
+
+def _compose_dotenv(text: str) -> dict[str, str]:
+    """The values of an env file, read with the rules of compose-go for single-quoted values: no expansion, and a
+    backslash before a single quote escapes it."""
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, _, rest = line.partition("=")
+        if not rest.startswith("'"):
+            raise ValueError(f"not single-quoted: {name}")
+        chars: list[str] = []
+        index = 1
+        while True:
+            if index >= len(rest):
+                raise ValueError(f"unterminated quoted value: {name}")
+            char = rest[index]
+            if char == "\\" and index + 1 < len(rest) and rest[index + 1] == "'":
+                chars.append("'")
+                index += 2
+                continue
+            if char == "'":
+                break
+            chars.append(char)
+            index += 1
+        if rest[index + 1:].strip():
+            raise ValueError(f"text after the closing quote: {name}")
+        values[name] = "".join(chars)
+    return values
+
+
+def test_each_written_value_reads_back_unchanged(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={"LITELLM_MASTER_KEY": "LiteLLM keys|special"})
+    run = _run(sandbox)
+    assert run.code == 0, run.output
+    assert MARKER not in run.output
+    values = _compose_dotenv(text=(sandbox.deploy / "secrets" / "litellm.env").read_text(encoding="utf-8"))
+    assert values["LITELLM_MASTER_KEY"] == 'pa$$ #w"d\\x' + MARKER + "y"
+    for file in SECRET_VARIABLES:
+        assert set(_compose_dotenv(text=(sandbox.deploy / "secrets" / file).read_text(encoding="utf-8"))) \
+            == set(SECRET_VARIABLES[file])
+
+
+def _grants_override(sandbox: Sandbox, text: str) -> Path:
+    path = sandbox.host / "grants" / "gustav_security_scanner" / "hostops-grants.override.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data=text, encoding="utf-8")
+    return path
+
+
+def test_grants_files_get_their_values_and_a_stale_file_is_removed(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    source = _grants_override(sandbox=sandbox, text="read: ${GUSTAV_CACHE_HOME}/x\n")
+    assert _run(sandbox).code == 0
+    target = sandbox.deploy / "grants" / "gustav_security_scanner" / "hostops-grants.override.yaml"
+    assert target.read_text(encoding="utf-8") == f"read: {sandbox.home}/.cache/x\n"
+    base = sandbox.deploy / "grants" / "gustav_security_scanner" / "hostops-grants.yaml"
+    assert "${" not in base.read_text(encoding="utf-8")
+    source.unlink()
+    assert _run(sandbox).code == 0
+    assert not target.exists()
+
+
+def test_an_unknown_variable_of_a_grants_file_stops_the_run_before_any_change(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    _grants_override(sandbox=sandbox, text="read: ${NOT_A_VARIABLE}/x\n")
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "NOT_A_VARIABLE" in run.output
+    assert not (sandbox.home / "containers").exists()

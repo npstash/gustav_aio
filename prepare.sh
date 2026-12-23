@@ -10,13 +10,14 @@
 #   grants/<service>/     the grants files of the host: <daemon>-grants.override.yaml
 #
 # The script checks the values of the host, the grants files and the secrets first, and reads each secret of the vault
-# into a private temporary folder. Then it makes the host folders of each service, copies compose.yaml and the files of
+# into a private folder (mode 700) beside the deploy folder, never into the temporary folder of the system. Then it makes the host folders of each service, copies compose.yaml and the files of
 # the bundle into the deploy folder ${HOME}/containers/gustav_aio/, writes .env and the grants files of each service, and
 # moves the secrets files into place last. It changes no host folder or file that exists, except the files of the
 # deploy folder.
 #
-# Exit codes: 0 done; 1 a value of the host, a grants file or a secret is wrong, nothing is changed; 3 a secrets file
-# or a variable in it is missing: the deploy must stop, the output lists each missing file and variable by name.
+# Exit codes: 0 done; 1 a check failed, and a failed check changes nothing (an error of the file system after the first
+# change can leave a partial change); 3 a secrets file or a variable in it is missing or empty: the deploy must stop,
+# the output lists each missing file and variable by name.
 set -euo pipefail
 
 STACK="gustav_aio"
@@ -247,18 +248,25 @@ write_value() {
     reference="$(config_value "$variable" "$SECRETS_ENV")"
     system="${reference%|*}" key="${reference##*|}"
     printf "%s='" "$variable"
-    creds --vault-home "$VAULT_HOME" get-secret "$system" "$key" | checked_value \
+    # The message of the vault tool holds no value: only its first three lines are shown.
+    creds --vault-home "$VAULT_HOME" get-secret "$system" "$key" 2> >(head -n 3 >&2) | checked_value \
         || { echo "prepare: the secret of $variable (system '$system', key '$key') cannot be used" >&2; return 1; }
     printf "'\n"
 }
 
-# Read each secret now, before the first change, into a private temporary folder. A value never passes through a
-# variable of this script, an argument or the output.
+# Read each secret now, before the first change, into a private folder beside the deploy folder: on the same file
+# system, so that the move into place is atomic, and never in the temporary folder of the system. A value never passes
+# through a variable of this script, an argument or the output.
 stage_dir=""
 remove_stage() { [[ -z "$stage_dir" ]] || rm -rf -- "$stage_dir"; }
 trap remove_stage EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [[ $use_vault -eq 1 && $dry -eq 0 ]]; then
-    stage_dir="$(umask 077 && mktemp -d)"
+    mkdir -p "$(dirname "$DEPLOY_DIR")"
+    stage_dir="$(dirname "$DEPLOY_DIR")/.$STACK.secrets.staging.$$"
+    rm -rf -- "$stage_dir"
+    (umask 077 && mkdir -- "$stage_dir")
     for file in $SECRET_FILES; do
         (
             umask 077
@@ -327,6 +335,8 @@ sync_config() {
         target="$DEPLOY_DIR/config/${file#./}"
         mkdir -p "$(dirname "$target")"
         cmp -s "$PROJECT/config/$file" "$target" || cp "$PROJECT/config/$file" "$target"
+        # A change of the mode only is applied too.
+        chmod --reference="$PROJECT/config/$file" "$target"
     done < <(cd "$PROJECT/config" && find . -type f -print0)
     while IFS= read -r -d '' file; do
         [[ -f "$PROJECT/config/$file" ]] || rm -f "$DEPLOY_DIR/config/${file#./}"
@@ -422,7 +432,9 @@ for file in $SECRET_FILES; do
     for spec in $SECRET_SPECS; do
         [[ "${spec%%:*}" == "$file" ]] || continue
         variable="${spec#*:}"
-        if [[ ! -e "$SECRETS_DIR/$file" ]] || ! grep -q "^$variable=" "$SECRETS_DIR/$file"; then
+        # The variable must have a value: VAR= and VAR='' count as missing.
+        if [[ ! -e "$SECRETS_DIR/$file" ]] \
+            || ! grep -Eq "^${variable}=('[^']+'|[^'[:space:]].*)$" "$SECRETS_DIR/$file"; then
             variables+=" $variable"
         fi
     done

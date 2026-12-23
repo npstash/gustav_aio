@@ -40,8 +40,10 @@ The deploy script of the host then runs `docker compose up -d` in the deploy fol
 service user with `sudo -n`. The host needs `python3`. `prepare.sh --dry-run` shows the steps and changes nothing.
 
 `prepare.sh` checks the values of the host, the grants files and the secrets, and reads each secret, before it changes
-anything: its exit code 1 means that nothing is changed. Its exit code 3 means that a secrets file or a variable in it is
-missing: the output lists each missing file and variable by name, and the deploy must stop.
+anything: a failed check changes nothing (exit code 1). An error of the file system after the first change can leave a
+partial change. Its exit code 3 means that a secrets file or a variable in it is missing or empty: the output lists each
+missing file and variable by name, and the deploy must stop. The secrets wait for their move in a private folder beside
+the deploy folder, never in the temporary folder of the system.
 
 ### Host folder
 

@@ -183,10 +183,25 @@ def test_the_secrets_come_from_the_secrets_folder_of_the_deploy_folder(name: str
     assert env_files == [{"path": f"./secrets/{name}.env", "required": True}]
 
 
-@pytest.mark.parametrize(argnames="name,variable", argvalues=[("gustav_tunnel", "GUSTAV_TUNNEL_CONFIG_HASH"),
-                                                                ("litellm", "LITELLM_CONFIG_HASH"),
-                                                                ("postgres", "POSTGRES_CONFIG_HASH")])
-def test_a_container_with_bundled_configuration_has_its_checksum_as_a_label(name: str, variable: str) -> None:
+def _services_with_bundled_configuration() -> list[str]:
+    """The services that mount a file or folder of the bundle: a bind source that starts with ./config/."""
+    names: list[str] = []
+    for name, body in sorted(RAW.items()):
+        volumes = body.get("volumes") or []
+        if isinstance(volumes, list) and any(isinstance(volume, dict) and volume.get("type") == "bind"
+                                             and str(volume.get("source", "")).startswith("./config/")
+                                             for volume in volumes):
+            names.append(name)
+    return names
+
+
+def test_the_bundled_configuration_is_mounted_by_the_expected_services() -> None:
+    assert _services_with_bundled_configuration() == ["gustav_tunnel", "litellm", "postgres"]
+
+
+@pytest.mark.parametrize("name", _services_with_bundled_configuration())
+def test_a_container_with_bundled_configuration_has_its_checksum_as_a_label(name: str) -> None:
+    variable = f"{name.upper()}_CONFIG_HASH"
     labels = _raw_services()[name].get("labels")
     if not isinstance(labels, dict):
         raise AssertionError(f"{name} has no labels")

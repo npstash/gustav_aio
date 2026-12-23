@@ -178,6 +178,18 @@ def test_without_the_vault_a_missing_variable_is_listed(sandbox: Sandbox) -> Non
     assert "litellm.env: LITELLM_SALT_KEY" in run.output
 
 
+@pytest.mark.parametrize("value", ["", "''"])
+def test_without_the_vault_an_empty_value_is_listed(sandbox: Sandbox, value: str) -> None:
+    assert _run(sandbox).code == 3
+    _write_secrets_files(sandbox=sandbox, skip="")
+    path = sandbox.deploy / "secrets" / "litellm.env"
+    text = path.read_text(encoding="utf-8").replace("LITELLM_SALT_KEY='v'", f"LITELLM_SALT_KEY={value}")
+    path.write_text(data=text, encoding="utf-8")
+    run = _run(sandbox)
+    assert run.code == 3, run.output
+    assert "litellm.env: LITELLM_SALT_KEY" in run.output
+
+
 def test_a_dry_run_without_the_vault_lists_the_missing_files_and_changes_nothing(sandbox: Sandbox) -> None:
     run = _run(sandbox, "--dry-run")
     assert run.code == 0, run.output
@@ -235,9 +247,10 @@ def test_a_key_with_a_space_and_only_the_first_secrets_line_count(sandbox: Sandb
 def test_a_value_with_a_single_quote_stops_the_run_and_leaves_no_file(sandbox: Sandbox) -> None:
     _secrets_env(sandbox=sandbox, overrides={"OPENCODE_PASSWORD": "OpenCode|quoted"})
     run = _run(sandbox)
-    assert run.code != 0
+    assert run.code == 1, run.output
     assert "OPENCODE_PASSWORD" in run.output and "it's" not in run.output
-    assert not (sandbox.home / "containers").exists()
+    assert not sandbox.deploy.exists()
+    assert not _staging_folders(sandbox=sandbox)
 
 
 def test_a_value_that_ends_with_a_backslash_stops_the_run(sandbox: Sandbox) -> None:
@@ -245,7 +258,8 @@ def test_a_value_that_ends_with_a_backslash_stops_the_run(sandbox: Sandbox) -> N
     run = _run(sandbox)
     assert run.code == 1, run.output
     assert "LITELLM_MASTER_KEY" in run.output
-    assert not (sandbox.home / "containers").exists()
+    assert not sandbox.deploy.exists()
+    assert not _staging_folders(sandbox=sandbox)
 
 
 def test_a_failed_read_keeps_the_old_secrets_files(sandbox: Sandbox) -> None:
@@ -258,6 +272,69 @@ def test_a_failed_read_keeps_the_old_secrets_files(sandbox: Sandbox) -> None:
     after = {path.name: path.read_text(encoding="utf-8") for path in (sandbox.deploy / "secrets").glob("*.env")}
     assert after == before
     assert (sandbox.deploy / "compose.yaml").stat().st_mtime_ns == compose_before
+
+
+def _staging_folders(sandbox: Sandbox) -> list[Path]:
+    return list((sandbox.home / "containers").glob(".gustav_aio.secrets.staging.*"))
+
+
+def test_the_secrets_wait_beside_the_deploy_folder_and_never_in_the_temporary_folder(sandbox: Sandbox,
+                                                                                     tmp_path: Path) -> None:
+    temporary = tmp_path / "tmp"
+    temporary.mkdir()
+    sandbox.env["TMPDIR"] = str(temporary)
+    _secrets_env(sandbox=sandbox, overrides={})
+    run = _run(sandbox)
+    assert run.code == 0, run.output
+    assert not _staging_folders(sandbox=sandbox)
+    assert not any(MARKER in path.read_text(encoding="utf-8", errors="replace")
+                   for path in temporary.rglob("*") if path.is_file())
+    _secrets_env(sandbox=sandbox, overrides={"OPENCODE_PASSWORD": "OpenCode|quoted"})
+    assert _run(sandbox).code == 1
+    assert not _staging_folders(sandbox=sandbox)
+    assert not list(temporary.rglob("*.env"))
+
+
+FAILING_CREDS = """#!/bin/sh
+[ "$1" = --vault-home ] || exit 9
+shift 2
+case "$1" in
+  get-system) printf '%s\\n  secrets:        password, master_key, salt_key, token\\n' "$2" ;;
+  get-secret) echo "error: the vault does not open" >&2; exit 1 ;;
+esac
+"""
+
+
+def test_a_get_secret_that_fails_stops_the_run_before_any_change(sandbox: Sandbox, tmp_path: Path) -> None:
+    shims = tmp_path / "shims"
+    _shim(folder=shims, name="creds", text=FAILING_CREDS)
+    _secrets_env(sandbox=sandbox, overrides={})
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "the vault does not open" in run.output
+    assert not sandbox.deploy.exists()
+    assert not _staging_folders(sandbox=sandbox)
+
+
+def test_a_missing_vault_tool_stops_the_run(sandbox: Sandbox, tmp_path: Path) -> None:
+    if shutil.which("creds", path="/usr/bin:/bin"):
+        pytest.skip("the vault tool creds is installed on this machine")
+    (tmp_path / "shims" / "creds").unlink()
+    _secrets_env(sandbox=sandbox, overrides={})
+    sandbox.env["PATH"] = f"{tmp_path / 'shims'}:/usr/bin:/bin"
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "creds" in run.output
+    assert not (sandbox.home / "containers").exists()
+
+
+def test_a_missing_vault_home_stops_the_run(sandbox: Sandbox) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    (sandbox.home / "vault").rmdir()
+    run = _run(sandbox)
+    assert run.code == 1, run.output
+    assert "does not exist" in run.output
+    assert not (sandbox.home / "containers").exists()
 
 
 def _compose_dotenv(text: str) -> dict[str, str]:
@@ -394,3 +471,15 @@ def test_config_files_are_updated_in_place_and_stale_files_are_removed(sandbox: 
     assert deployed.read_text(encoding="utf-8").endswith("# changed\n")
     assert deployed.stat().st_ino == file_inode and deployed.parent.stat().st_ino == folder_inode
     assert not stale.exists()
+
+
+def test_a_change_of_the_mode_only_of_a_bundled_file_is_applied(sandbox: Sandbox, tmp_path: Path) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    project = _project_copy(tmp_path=tmp_path)
+    assert _run_project(sandbox=sandbox, project=project).code == 0
+    source = project / "config" / "postgres" / "initdb" / "10-litellm.sh"
+    deployed = sandbox.deploy / "config" / "postgres" / "initdb" / "10-litellm.sh"
+    source.chmod(mode=0o750)
+    run = _run_project(sandbox=sandbox, project=project)
+    assert run.code == 0, run.output
+    assert stat.S_IMODE(deployed.stat().st_mode) & 0o100

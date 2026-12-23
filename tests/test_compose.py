@@ -122,7 +122,7 @@ def test_each_image_is_pinned(name: str) -> None:
         return
     assert "<version>" not in image
     tag = image.rsplit(":", 1)[-1]
-    assert "/" not in tag and re.search(r"\d", tag), f"{image} has no pinned version tag"
+    assert "/" not in tag and re.search(pattern=r"\d", string=tag), f"{image} has no pinned version tag"
     assert tag not in {"latest", "main", "edge", "stable"}
 
 
@@ -141,3 +141,43 @@ def test_the_agents_cannot_reach_the_audio_service_voice_code_or_livekit() -> No
 
 def test_the_tunnel_does_not_start_with_the_stack() -> None:
     assert SERVICES["gustav_tunnel"].profiles == ("tunnel",)
+
+
+def _raw_services() -> dict[str, dict[str, object]]:
+    raw: object = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("services"), dict):
+        raise TypeError("compose.yaml has no services")
+    services: dict[str, dict[str, object]] = {}
+    for name, body in raw["services"].items():
+        if not isinstance(body, dict):
+            raise TypeError(f"the service {name} is not a mapping")
+        services[str(name)] = {str(key): value for key, value in body.items()}
+    return services
+
+
+RAW = _raw_services()
+# opencode keeps a writable rootfs: the shell tool of the agent installs into it.
+WRITABLE = {"opencode"}
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_each_service_has_no_new_privileges_and_a_read_only_rootfs(name: str) -> None:
+    body = RAW[name]
+    assert "no-new-privileges:true" in _texts(value=body.get("security_opt"), where=f"{name}.security_opt")
+    assert bool(body.get("read_only", False)) is (name not in WRITABLE)
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_each_bind_mount_needs_an_existing_host_path(name: str) -> None:
+    volumes = RAW[name].get("volumes") or []
+    assert isinstance(volumes, list)
+    for volume in volumes:
+        assert isinstance(volume, dict), f"{name}: use the long volume syntax"
+        if volume.get("type") == "bind":
+            assert volume.get("bind") == {"create_host_path": False}, f"{name}: {volume.get('source')}"
+
+
+@pytest.mark.parametrize("name", ["litellm", "opencode", "postgres"])
+def test_the_secrets_come_from_the_secrets_folder_of_the_deploy_folder(name: str) -> None:
+    env_files = RAW[name].get("env_file")
+    assert env_files == [{"path": f"./secrets/{name}.env", "required": True}]

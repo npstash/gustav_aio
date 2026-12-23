@@ -42,6 +42,21 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # The bundle first: a fault of the bundle stops the release before the image is pushed.
+      # compose.yaml gets the opencode image of this version. A comment may name <version>; an image line may not.
+      - name: Build the deploy bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bundle="dist/bundle"
+          mkdir -p "$bundle"
+          sed "s|image: $OPENCODE_IMAGE:<version>|image: $OPENCODE_IMAGE:$VERSION|" compose.yaml > "$bundle/compose.yaml"
+          grep -q "image: $OPENCODE_IMAGE:$VERSION" "$bundle/compose.yaml" || { echo "compose.yaml names no opencode image." >&2; exit 1; }
+          if grep -Eq '^[[:space:]]*image:.*<version>' "$bundle/compose.yaml"; then echo "compose.yaml has an image without a version." >&2; exit 1; fi
+          cp -R prepare.sh config grants "$bundle/"
+          chmod 755 "$bundle/prepare.sh" "$bundle/config/postgres/initdb/"*.sh
+          tar -czf "dist/$STACK-deploy-$VERSION.tar.gz" -C "$bundle" .
+          cd dist && sha256sum "$STACK-deploy-$VERSION.tar.gz" > SHA256SUMS
       - name: Log in to the GitHub container registry
         env:
           TOKEN: ${{ github.token }}
@@ -61,6 +76,7 @@ jobs:
           docker build \
               --build-arg "BASE_IMAGE=$base_ref" \
               --build-arg "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --build-arg "COMMIT=$GITHUB_SHA" \
               --label "org.opencontainers.image.source=$REPOSITORY" \
               --label "org.opencontainers.image.version=$VERSION" \
               -t "$OPENCODE_IMAGE:$VERSION" -f opencode/Dockerfile opencode
@@ -68,21 +84,6 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: docker push "$OPENCODE_IMAGE:$VERSION"
-      # The bundle: compose.yaml with the opencode image of this version, prepare.sh, the default configurations and
-      # the grants files.
-      - name: Build the deploy bundle
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          bundle="dist/bundle"
-          mkdir -p "$bundle"
-          sed "s|image: $OPENCODE_IMAGE:<version>|image: $OPENCODE_IMAGE:$VERSION|" compose.yaml > "$bundle/compose.yaml"
-          grep -q "image: $OPENCODE_IMAGE:$VERSION" "$bundle/compose.yaml" || { echo "compose.yaml names no opencode image." >&2; exit 1; }
-          if grep -q '<version>' "$bundle/compose.yaml"; then echo "compose.yaml has an image without a version." >&2; exit 1; fi
-          cp -R prepare.sh config grants "$bundle/"
-          chmod 755 "$bundle/prepare.sh" "$bundle/config/postgres/initdb/"*.sh
-          tar -czf "dist/$STACK-deploy-$VERSION.tar.gz" -C "$bundle" .
-          cd dist && sha256sum "$STACK-deploy-$VERSION.tar.gz" > SHA256SUMS
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}

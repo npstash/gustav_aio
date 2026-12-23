@@ -38,4 +38,7 @@ RUN curl -fsSL --retry 5 -o /tmp/opencode.tar.gz \
     && opencode --version
 
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+# Declared after the last RUN: each RUN after an ARG depends on its value, and a new commit would rebuild each layer.
+ARG COMMIT=unknown
+ENV GUSTAV_OPENCODE_COMMIT=${COMMIT}
 ENTRYPOINT ["opencode"]

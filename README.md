@@ -34,10 +34,13 @@ The containers run as the service user of the gustav services. `opencode` runs a
 
 The deployment project of the host runs `deploy-release.sh` with the release bundle `gustav_aio-deploy-X.Y.Z.tar.gz`.
 It checks the bundle with `SHA256SUMS`, unpacks it and runs `prepare.sh --override <host folder>/compose.override.yaml`.
-Then it runs `docker compose up -d` in the deploy folder `${HOME}/containers/gustav_aio/`.
+The deploy script of the host then runs `docker compose up -d` in the deploy folder `${HOME}/containers/gustav_aio/`.
 
 `prepare.sh` runs as the user that deploys. This user must be in the group `docker` and must run commands as each
-service user with `sudo -n`. `prepare.sh --dry-run` shows the steps and changes nothing.
+service user with `sudo -n`. The host needs `python3`. `prepare.sh --dry-run` shows the steps and changes nothing.
+
+`prepare.sh` checks the values of the host before it changes anything. Its exit code 3 means that a secrets file is
+missing: the output lists each missing file with its variables, and the deploy must stop.
 
 ### Host folder
 
@@ -47,31 +50,46 @@ The folder of `compose.override.yaml` holds the values of the host:
 | --- | --- |
 | `compose.override.yaml` | The additions of the host, e.g. the socket folder `/run/gustav` for the services that use the host operation service or the credential daemon |
 | `config/service.env` | `SERVICE_USER`: the service user of the stack. `OPENCODE_SERVICE_USER`: the service user of opencode |
-| `config/secrets.env` | `VAULT_HOME`: the vault home on the host. `POSTGRES_ADMIN_SYSTEM`, `LITELLM_DATABASE_SYSTEM`, `LITELLM_MASTER_SYSTEM`: the systems of the secrets in that vault |
+| `config/secrets.env` | Optional. `VAULT_HOME` and the system and key of each secret, see "Secrets" |
 | `grants/<service>/<daemon>-grants.override.yaml` | The grants of the host for each service at `hostops` and at the credential daemon |
 
 ### Grants
 
 `prepare.sh` writes the grants files of each service into `${HOME}/containers/gustav_aio/grants/<service>/`. The
-host operation service and the credential daemon must find them there: their grants folder pattern is
-`{deploy_folder}/grants/{service}`.
+host operation service and the credential daemon must find each service there, not in the shared deploy folder.
+Set the grants folder pattern in their host configuration:
+
+- `hostops`: `grants_folder: "{deploy_folder}/grants/{service}"`
+- `maya-creds-vaultkeeper-daemon`: `grants: {folder: "{deploy_folder}/grants/{service}"}`
 
 ### Secrets
 
-The gustav services read their secrets from the credential daemon. PostgreSQL and LiteLLM cannot: `prepare.sh` reads
-their secrets with the vault tool `creds` of maya-creds at each deploy. It writes them into the configuration folders
-of the service user, mode 640:
+The gustav services read their secrets from the credential daemon. PostgreSQL, LiteLLM and opencode cannot: they
+get their secrets as environment variables from env files in `${HOME}/containers/gustav_aio/secrets/`. The owner of
+the folder and the files is the user that deploys; the folder has mode 700, each file mode 600. Docker Compose reads
+the files as that user.
 
-| Secret | System of `config/secrets.env`, key | File |
-| --- | --- | --- |
-| The superuser password of PostgreSQL | `POSTGRES_ADMIN_SYSTEM`, `password` | `postgres/superuser_password` |
-| The password of the database user of LiteLLM | `LITELLM_DATABASE_SYSTEM`, `password` | `postgres/litellm_password`, and in `litellm/litellm.env` |
-| The master key of LiteLLM | `LITELLM_MASTER_SYSTEM`, `master_key` | `litellm/litellm.env` |
+| File | Variables |
+| --- | --- |
+| `postgres.env` | `POSTGRES_PASSWORD`: the superuser password. `LITELLM_DB_PASSWORD`: the password of the database user of LiteLLM |
+| `litellm.env` | `DATABASE_PASSWORD`: the same password as `LITELLM_DB_PASSWORD`. `LITELLM_MASTER_KEY`. `LITELLM_SALT_KEY` |
+| `opencode.env` | `LM_API_TOKEN`, `OPENCODE_PASSWORD`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` |
 
-The user that deploys must be able to open the vault: its clone must be enrolled.
+With `config/secrets.env`, `prepare.sh` reads each secret with the vault tool `creds` of maya-creds at each deploy
+and writes the files. Its lines:
 
-PostgreSQL uses the passwords only at the first start, with an empty data folder: then it makes the database and the
-user of LiteLLM. To change a password later, change it in PostgreSQL and in the vault.
+- `VAULT_HOME=<the vault home on the host>`
+- `<VARIABLE>=<system>|<key>` for each variable of the table, e.g. `LITELLM_MASTER_KEY=<system>|master_key`
+
+The user that deploys must be able to open the vault: its clone must be enrolled. Before it changes anything,
+`prepare.sh` lists each variable whose system or key is not in the vault.
+
+Without `config/secrets.env`, write the files by hand: one `VARIABLE='value'` line each.
+
+A value must not be empty and must not hold a line end or a single quote. The master key of LiteLLM must start with
+`sk-`. The salt key of LiteLLM encrypts the model credentials in its database: never change it once it is set.
+PostgreSQL uses its two passwords only at the first start, with an empty data folder: then it makes the database and
+the user of LiteLLM. To change a password later, change it in PostgreSQL and in the secrets.
 
 ### Files of the host
 
@@ -79,10 +97,11 @@ user of LiteLLM. To change a password later, change it in PostgreSQL and in the 
 exists. These files are not in the bundle:
 
 - `livekit/keys.yaml` in the configuration folder: the API key of LiveKit and its secret.
-- `opencode/opencode.env` in the configuration folder of opencode: its secrets. `prepare.sh` makes it empty.
-- The configuration files of each gustav service, e.g. `local.yaml`, and `livekit/livekit.yaml`.
+- The configuration files of each gustav service, e.g. `local.yaml`, `livekit/livekit.yaml` and the configuration of
+  opencode.
 
-`prepare.sh` installs a default `gustav_tunnel/haproxy.cfg` and `litellm/config.yaml` when the folder has none.
+The configurations of the tunnel and of LiteLLM and the init script of PostgreSQL are files of the bundle in
+`${HOME}/containers/gustav_aio/config/`. They hold no host value; the host does not deploy its own copy.
 
 ## Tunnel
 
@@ -95,12 +114,15 @@ A client on another machine uses an SSH tunnel to the three ports of `127.0.0.1`
 
 ## Tests
 
-`run.sh test` checks `compose.yaml` and the scripts, and runs the type check.
+`run.sh test` checks `compose.yaml` and the scripts, runs `prepare.sh` in a sandbox, and runs the type check.
 
 ## Release
 
 A tag `gustav_aio-vX.Y.Z` builds the image `ghcr.io/npstash/gustav_opencode:X.Y.Z` and publishes the deploy bundle
 `gustav_aio-deploy-X.Y.Z.tar.gz` with `SHA256SUMS`. The version must equal the newest entry of `RELEASES.md`.
+
+GitHub makes the package `gustav_opencode` private at its first push, and the workflow token cannot change that. After
+the first release, set the package to public once in the package settings on GitHub, else the hosts cannot pull it.
 
 ## Source layout
 

@@ -19,3 +19,4 @@
 - 20261223-03 Nestor 5b5e6eba47fa The secrets files are env files in the folder secrets of the deploy folder, owner the user that deploys, mode 600; each container gets its secrets as environment variables
 - 20261223-04 Nestor 5b5e6eba47fa LiteLLM has a salt key in the vault of the stack, separate from its master key
 - 20261223-05 Nestor 5b5e6eba47fa Without the vault configuration, prepare.sh writes no secret, lists each missing secrets file with its variables and stops the deploy
+- 20261223-06 Nestor 5b5e6eba47fa A checksum of the bundled configuration of each container is a label of the container, so a deploy makes again the containers whose configuration changed

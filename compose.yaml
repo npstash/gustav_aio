@@ -286,6 +286,9 @@ services:
     restart: "no"
     user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
     command: ["haproxy", "-f", "/usr/local/etc/haproxy/haproxy.cfg"]
+    # The checksum of the bundled configuration: a changed file makes the container again.
+    labels:
+      gustav_aio.config-hash: "${GUSTAV_TUNNEL_CONFIG_HASH:?run prepare.sh}"
     ports:
       - "127.0.0.1:4096:4096"     # opencode
       - "127.0.0.1:38443:38443"   # gustav_agent_broker
@@ -346,6 +349,9 @@ services:
     restart: unless-stopped
     user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
     command: ["--config", "/home/litellm/.config/litellm/config.yaml", "--port", "4000"]
+    # The checksum of the bundled configuration: a changed file makes the container again.
+    labels:
+      gustav_aio.config-hash: "${LITELLM_CONFIG_HASH:?run prepare.sh}"
     networks: [edge, agents, gustav]
     depends_on:
       postgres:
@@ -383,6 +389,9 @@ services:
     restart: unless-stopped
     user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
     networks: [gustav]
+    # The checksum of the bundled init script: a changed file makes the container again.
+    labels:
+      gustav_aio.config-hash: "${POSTGRES_CONFIG_HASH:?run prepare.sh}"
     # POSTGRES_PASSWORD, the superuser password, and LITELLM_DB_PASSWORD, which the init script reads.
     env_file:
       - path: ./secrets/postgres.env

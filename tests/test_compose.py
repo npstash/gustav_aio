@@ -181,3 +181,13 @@ def test_each_bind_mount_needs_an_existing_host_path(name: str) -> None:
 def test_the_secrets_come_from_the_secrets_folder_of_the_deploy_folder(name: str) -> None:
     env_files = RAW[name].get("env_file")
     assert env_files == [{"path": f"./secrets/{name}.env", "required": True}]
+
+
+@pytest.mark.parametrize(argnames="name,variable", argvalues=[("gustav_tunnel", "GUSTAV_TUNNEL_CONFIG_HASH"),
+                                                                ("litellm", "LITELLM_CONFIG_HASH"),
+                                                                ("postgres", "POSTGRES_CONFIG_HASH")])
+def test_a_container_with_bundled_configuration_has_its_checksum_as_a_label(name: str, variable: str) -> None:
+    labels = _raw_services()[name].get("labels")
+    if not isinstance(labels, dict):
+        raise AssertionError(f"{name} has no labels")
+    assert labels.get("gustav_aio.config-hash") == f"${{{variable}:?run prepare.sh}}"

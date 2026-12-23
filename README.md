@@ -105,6 +105,9 @@ exists. These files are not in the bundle:
 
 The configurations of the tunnel and of LiteLLM and the init script of PostgreSQL are files of the bundle in
 `${HOME}/containers/gustav_aio/config/`. They hold no host value; the host does not deploy its own copy.
+Each deploy updates them in place. A checksum of the files of each container is a label of that container, so
+`docker compose up -d` makes again only the containers whose files changed. A changed secrets file also makes its
+container again: Compose puts the content of each env file into the configuration of the container.
 
 ## Tunnel
 

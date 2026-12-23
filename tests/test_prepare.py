@@ -5,6 +5,7 @@ test values that hold a marker: no output of the script may hold the marker.
 """
 
 import os
+import shutil
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -328,3 +329,68 @@ def test_an_unknown_variable_of_a_grants_file_stops_the_run_before_any_change(sa
     assert run.code == 1, run.output
     assert "NOT_A_VARIABLE" in run.output
     assert not (sandbox.home / "containers").exists()
+
+
+HASH_VARIABLES: dict[str, str] = {"gustav_tunnel": "GUSTAV_TUNNEL_CONFIG_HASH", "litellm": "LITELLM_CONFIG_HASH",
+                                  "postgres": "POSTGRES_CONFIG_HASH"}
+
+
+def _project_copy(tmp_path: Path) -> Path:
+    """A copy of the bundle files, so that a test can change one bundled file."""
+    project = tmp_path / "project"
+    project.mkdir()
+    for name in ("prepare.sh", "compose.yaml"):
+        shutil.copy2(src=ROOT / name, dst=project / name)
+    for name in ("config", "grants"):
+        shutil.copytree(src=ROOT / name, dst=project / name)
+    return project
+
+
+def _run_project(sandbox: Sandbox, project: Path) -> Run:
+    command = ["bash", str(project / "prepare.sh"), "--override", str(sandbox.host / "compose.override.yaml")]
+    result = subprocess.run(args=command, env=sandbox.env, capture_output=True, text=True)
+    return Run(code=result.returncode, output=result.stdout + result.stderr)
+
+
+def _hashes(sandbox: Sandbox) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in (sandbox.deploy / ".env").read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        if name in HASH_VARIABLES.values():
+            values[name] = value
+    return values
+
+
+def test_the_config_hashes_are_stable_and_change_only_for_the_changed_container(sandbox: Sandbox,
+                                                                                 tmp_path: Path) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    project = _project_copy(tmp_path=tmp_path)
+    assert _run_project(sandbox=sandbox, project=project).code == 0
+    first = _hashes(sandbox=sandbox)
+    assert set(first) == set(HASH_VARIABLES.values()) and all(len(value) == 16 for value in first.values())
+    assert _run_project(sandbox=sandbox, project=project).code == 0
+    assert _hashes(sandbox=sandbox) == first
+    config = project / "config" / "litellm" / "config.yaml"
+    config.write_text(data=config.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+    assert _run_project(sandbox=sandbox, project=project).code == 0
+    second = _hashes(sandbox=sandbox)
+    assert second["LITELLM_CONFIG_HASH"] != first["LITELLM_CONFIG_HASH"]
+    for name in ("GUSTAV_TUNNEL_CONFIG_HASH", "POSTGRES_CONFIG_HASH"):
+        assert second[name] == first[name]
+
+
+def test_config_files_are_updated_in_place_and_stale_files_are_removed(sandbox: Sandbox, tmp_path: Path) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    project = _project_copy(tmp_path=tmp_path)
+    assert _run_project(sandbox=sandbox, project=project).code == 0
+    deployed = sandbox.deploy / "config" / "gustav_tunnel" / "haproxy.cfg"
+    folder_inode, file_inode = deployed.parent.stat().st_ino, deployed.stat().st_ino
+    stale = sandbox.deploy / "config" / "litellm" / "old.yaml"
+    stale.write_text(data="old\n", encoding="utf-8")
+    source = project / "config" / "gustav_tunnel" / "haproxy.cfg"
+    source.write_text(data=source.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+    run = _run_project(sandbox=sandbox, project=project)
+    assert run.code == 0, run.output
+    assert deployed.read_text(encoding="utf-8").endswith("# changed\n")
+    assert deployed.stat().st_ino == file_inode and deployed.parent.stat().st_ino == folder_inode
+    assert not stale.exists()

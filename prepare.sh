@@ -120,9 +120,22 @@ GUSTAV_CLAUDE_SERVER_WORKSPACES="${GUSTAV_CLAUDE_SERVER_WORKSPACES:-$GUSTAV_DATA
 [[ "$GUSTAV_CLAUDE_SERVER_WORKSPACES" == /* ]] || fail "GUSTAV_CLAUDE_SERVER_WORKSPACES must be an absolute path"
 OPENCODE_WORKSPACE="$OPENCODE_HOME_DIR/workspace"
 
+# The checksum of the bundled configuration of a container: SHA-256 over the sorted relative paths and the contents of
+# its files below config/<folder>. compose.yaml gives it as a label: a changed file changes the configuration of the
+# container, and docker compose up -d makes the container again. A change of an env file needs no checksum: Compose
+# puts the content of each env_file into the configuration of the container and makes it again on a change.
+config_hash() {  # config_hash FOLDER
+    (cd "$PROJECT/config/$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) \
+        | sha256sum | cut -c1-16
+}
+GUSTAV_TUNNEL_CONFIG_HASH="$(config_hash gustav_tunnel)"
+LITELLM_CONFIG_HASH="$(config_hash litellm)"
+POSTGRES_CONFIG_HASH="$(config_hash postgres)"
+
 VARS="GUSTAV_UID GUSTAV_GID GUSTAV_CONFIG_HOME GUSTAV_DATA_HOME GUSTAV_STATE_HOME GUSTAV_CACHE_HOME
 OPENCODE_UID OPENCODE_GID OPENCODE_CONFIG_HOME OPENCODE_DATA_HOME OPENCODE_STATE_HOME OPENCODE_CACHE_HOME
-OPENCODE_WORKSPACE RENDER_GID GUSTAV_CLAUDE_SERVER_WORKSPACES"
+OPENCODE_WORKSPACE RENDER_GID GUSTAV_CLAUDE_SERVER_WORKSPACES
+GUSTAV_TUNNEL_CONFIG_HASH LITELLM_CONFIG_HASH POSTGRES_CONFIG_HASH"
 VARS="$(echo $VARS)"
 
 # --- Grants: the check before each change -----------------------------------------------------------------------
@@ -305,9 +318,27 @@ if [[ -n "$override" ]]; then
 else
     act rm -f "$DEPLOY_DIR/compose.override.yaml"
 fi
-act rm -rf "$DEPLOY_DIR/config"
-act cp -R "$PROJECT/config" "$DEPLOY_DIR/config"
-act chmod -R a+rX "$DEPLOY_DIR/config"
+# The files are changed in place: a running container keeps its bind mount of each file and folder. A file that the
+# bundle no longer has is removed.
+sync_config() {
+    local file target
+    mkdir -p "$DEPLOY_DIR/config"
+    while IFS= read -r -d '' file; do
+        target="$DEPLOY_DIR/config/${file#./}"
+        mkdir -p "$(dirname "$target")"
+        cmp -s "$PROJECT/config/$file" "$target" || cp "$PROJECT/config/$file" "$target"
+    done < <(cd "$PROJECT/config" && find . -type f -print0)
+    while IFS= read -r -d '' file; do
+        [[ -f "$PROJECT/config/$file" ]] || rm -f "$DEPLOY_DIR/config/${file#./}"
+    done < <(cd "$DEPLOY_DIR/config" && find . -type f -print0)
+    find "$DEPLOY_DIR/config" -mindepth 1 -type d -empty -delete
+    chmod -R a+rX "$DEPLOY_DIR/config"
+}
+if [[ $dry -eq 1 ]]; then
+    echo "prepare: would update $DEPLOY_DIR/config from the bundle"
+else
+    sync_config
+fi
 # initdb needs a passwd entry of the process user.
 if [[ $dry -eq 1 ]]; then
     echo "prepare: would write $DEPLOY_DIR/postgres/passwd"

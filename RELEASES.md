@@ -1,5 +1,10 @@
 # Releases
 
+## 0.1.3 — 2026-12-25 — 89edb59fbf4e
+
+### Functional changes
+- Voice Code 0.4.3: its speech filters remove Markdown markup and symbols, e.g. asterisks, from the spoken replies.
+
 ## 0.1.2 — 2026-12-23 — daf24d171fd7
 
 ### Functional changes

@@ -1,5 +1,14 @@
 # Releases
 
+## 0.1.4 — 2026-12-27 — 23e3a255e32b
+
+### Functional changes
+- Voice Code 0.5.1: it has no command-line mode. Only its front ends connect to the Agent Broker.
+
+### Bug fixes
+- Voice Code 0.5.1: its Discord bot opens the conversation only after the models are in memory.
+- Voice Code 0.5.1: the app gets the times of the spoken words in the order of the sentences.
+
 ## 0.1.3 — 2026-12-25 — 89edb59fbf4e
 
 ### Functional changes

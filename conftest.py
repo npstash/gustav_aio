@@ -1,4 +1,4 @@
-"""Keep the temp folders of pytest in .local_assets/ of the item (rule tests-and-ci).
+"""Keep the temp folders of pytest in .local_assets/ of the item.
 
 pytest makes --basetemp without its parent folder. .local_assets/ is gitignored, thus a new clone
 or a CI checkout does not have it. This file makes the parent folder and gives an absolute path,

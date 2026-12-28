@@ -1,5 +1,10 @@
 # Releases
 
+## 0.1.6 — 2026-12-28 — b1cd56de104a
+
+### Functional changes
+- Voice Code 0.5.4: the instructions of an agent session hold the rules for a reply to a spoken command.
+
 ## 0.1.5 — 2026-12-28 — f1662a12d336
 
 ### Functional changes

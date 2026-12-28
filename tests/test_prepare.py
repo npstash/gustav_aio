@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MARKER = "TESTSECRET"
 SERVICES_WITH_GRANTS = ("gustav_agent_broker", "gustav_claude_server", "gustav_audio_service", "gustav_voice_code")
 SECRET_VARIABLES: dict[str, tuple[str, ...]] = {
-    "postgres.env": ("POSTGRES_PASSWORD", "LITELLM_DB_PASSWORD"),
+    "postgres.env": ("POSTGRES_PASSWORD", "LITELLM_DB_PASSWORD", "BROKER_DB_PASSWORD", "VOICE_CODE_DB_PASSWORD"),
     "litellm.env": ("DATABASE_PASSWORD", "LITELLM_MASTER_KEY", "LITELLM_SALT_KEY", "LITELLM_OPENCODE_KEY"),
     "opencode.env": ("OPENCODE_PASSWORD", "LITELLM_API_KEY"),
 }
@@ -78,6 +78,7 @@ def _secrets_env(sandbox: Sandbox, overrides: dict[str, str]) -> None:
     vault = sandbox.home / "vault"
     vault.mkdir(exist_ok=True)
     keys = {"POSTGRES_PASSWORD": "Postgres admin|password", "LITELLM_DB_PASSWORD": "LiteLLM database|password",
+            "BROKER_DB_PASSWORD": "Broker database|password", "VOICE_CODE_DB_PASSWORD": "Voice Code database|password",
             "DATABASE_PASSWORD": "LiteLLM database|password", "LITELLM_MASTER_KEY": "LiteLLM keys|master_key",
             "LITELLM_SALT_KEY": "LiteLLM keys|salt_key", "LITELLM_OPENCODE_KEY": "LiteLLM opencode|token",
             "OPENCODE_PASSWORD": "OpenCode|password", "LITELLM_API_KEY": "LiteLLM opencode|token"} | overrides
@@ -484,7 +485,8 @@ def test_an_unknown_variable_of_a_grants_file_stops_the_run_before_any_change(sa
 
 
 HASH_VARIABLES: dict[str, str] = {"gustav_tunnel": "GUSTAV_TUNNEL_CONFIG_HASH", "litellm": "LITELLM_CONFIG_HASH",
-                                  "litellm_keys": "LITELLM_KEYS_CONFIG_HASH", "postgres": "POSTGRES_CONFIG_HASH"}
+                                  "litellm_keys": "LITELLM_KEYS_CONFIG_HASH", "postgres": "POSTGRES_CONFIG_HASH",
+                                  "postgres_databases": "POSTGRES_DATABASES_CONFIG_HASH"}
 
 
 def _project_copy(tmp_path: Path) -> Path:

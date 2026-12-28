@@ -32,12 +32,15 @@ services:
   gustav_agent_broker:
     <<: *hardening
     container_name: gustav_agent_broker
-    image: ghcr.io/npstash/gustav_agent_broker:0.1.5
+    image: ghcr.io/npstash/gustav_agent_broker:0.2.0
     # The broker listens on each of its addresses. Its login protects its API from the agents.
     networks: [gustav, agents]
     restart: unless-stopped
     init: true
     stop_grace_period: 20s
+    depends_on:
+      postgres_databases:
+        condition: service_completed_successfully
     user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
     env_file:
       - path: ./secrets/gustav_agent_broker.env
@@ -59,7 +62,7 @@ services:
   gustav_claude_server:
     <<: *hardening
     container_name: gustav_claude_server
-    image: ghcr.io/npstash/gustav_claude_server:0.1.7
+    image: ghcr.io/npstash/gustav_claude_server:0.2.0
     networks: [agents]
     restart: unless-stopped
     init: true
@@ -140,12 +143,15 @@ services:
   gustav_voice_code:
     <<: *hardening
     container_name: gustav_voice_code
-    image: ghcr.io/npstash/gustav_voice_code:0.5.4
-    # edge: the reverse proxy of the host reaches the login endpoint (port 38447).
+    image: ghcr.io/npstash/gustav_voice_code:0.6.0
+    # edge: the reverse proxy of the host reaches the login endpoint and the console (port 38447).
     networks: [gustav, edge]
     restart: unless-stopped
     init: true
     stop_grace_period: 20s
+    depends_on:
+      postgres_databases:
+        condition: service_completed_successfully
     user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
     env_file:
       - path: ./secrets/gustav_voice_code.env
@@ -397,7 +403,42 @@ services:
         bind:
           create_host_path: false
 
-  # PostgreSQL: one database server for the services of the stack. LiteLLM has its own database and user in it.
+  # Runs once at each start of the stack, after PostgreSQL is healthy: makes the role and the database of the Agent Broker
+  # and of Voice Code, and sets the password of each role.
+  postgres_databases:
+    <<: *hardening
+    container_name: postgres_databases
+    image: postgres:19.0-alpine
+    restart: "no"
+    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
+    entrypoint: ["sh", "/postgres_databases/ensure_databases.sh"]
+    labels:
+      gustav_aio.config-hash: "${POSTGRES_DATABASES_CONFIG_HASH:?run prepare.sh}"
+    networks: [gustav]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: ./secrets/postgres.env
+        required: true
+    environment:
+      HOME: /home/postgres_databases
+      PGHOST: postgres
+      PGUSER: postgres
+    # The image declares /var/lib/postgresql as a volume: the tmpfs takes its place.
+    tmpfs:
+      - /home/postgres_databases:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+      - /var/lib/postgresql:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
+    volumes:
+      - type: bind
+        source: ./config/postgres_databases/ensure_databases.sh
+        target: /postgres_databases/ensure_databases.sh
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # PostgreSQL: one database server for the services of the stack. LiteLLM, the Agent Broker and Voice Code each have
+  # their own database and role in it.
   postgres:
     <<: *hardening
     container_name: postgres
@@ -408,7 +449,8 @@ services:
     # The checksum of the bundled init script: a changed file makes the container again.
     labels:
       gustav_aio.config-hash: "${POSTGRES_CONFIG_HASH:?run prepare.sh}"
-    # POSTGRES_PASSWORD, the superuser password, and LITELLM_DB_PASSWORD, which the init script reads.
+    # POSTGRES_PASSWORD, the superuser password, and LITELLM_DB_PASSWORD, which the init script reads. The service
+    # postgres_databases reads the other variables.
     env_file:
       - path: ./secrets/postgres.env
         required: true

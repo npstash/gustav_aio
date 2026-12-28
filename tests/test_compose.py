@@ -39,6 +39,7 @@ EXPECTED: dict[str, Expected] = {
     "webdav": Expected(container="webdav", networks=frozenset({"gustav", "agents"}), user=GUSTAV_USER),
     "litellm": Expected(container="litellm", networks=frozenset({"edge", "agents", "gustav"}), user=GUSTAV_USER),
     "litellm_keys": Expected(container="litellm_keys", networks=frozenset({"gustav"}), user=GUSTAV_USER),
+    "postgres_databases": Expected(container="postgres_databases", networks=frozenset({"gustav"}), user=GUSTAV_USER),
     "postgres": Expected(container="postgres", networks=frozenset({"gustav"}), user=GUSTAV_USER),
 }
 
@@ -190,6 +191,16 @@ def test_the_key_service_reads_the_secrets_of_litellm_and_waits_for_a_healthy_li
     assert isinstance(RAW["litellm"].get("healthcheck"), dict)
 
 
+def test_the_services_with_a_database_wait_for_the_service_that_makes_it() -> None:
+    body = RAW["postgres_databases"]
+    assert body.get("env_file") == [{"path": "./secrets/postgres.env", "required": True}]
+    assert body.get("depends_on") == {"postgres": {"condition": "service_healthy"}}
+    assert body.get("restart") == "no"
+    assert body.get("image") == RAW["postgres"].get("image")
+    for name in ("gustav_agent_broker", "gustav_voice_code"):
+        assert RAW[name].get("depends_on") == {"postgres_databases": {"condition": "service_completed_successfully"}}
+
+
 SOCKET_MOUNT = {"type": "bind", "source": "/run/maya", "target": "/run/maya", "read_only": True,
                 "bind": {"create_host_path": False}}
 
@@ -222,7 +233,8 @@ def _services_with_bundled_configuration() -> list[str]:
 
 
 def test_the_bundled_configuration_is_mounted_by_the_expected_services() -> None:
-    assert _services_with_bundled_configuration() == ["gustav_tunnel", "litellm", "litellm_keys", "postgres"]
+    assert _services_with_bundled_configuration() == ["gustav_tunnel", "litellm", "litellm_keys", "postgres",
+                                                       "postgres_databases"]
 
 
 @pytest.mark.parametrize("name", _services_with_bundled_configuration())

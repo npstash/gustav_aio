@@ -2,3 +2,5 @@
 pytest==9.1.1
 mypy>=2.4,<3
 types-PyYAML==6.0.12.20250915
+# The binaries of a real PostgreSQL server for the tests.
+pixeltable-pgserver==0.7.2

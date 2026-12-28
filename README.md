@@ -17,6 +17,7 @@ One Docker Compose stack for the gustav services and their companion containers.
 | `litellm` | `ghcr.io/berriai/litellm` (port 4000 in the networks) | `edge`, `agents`, `gustav` | — |
 | `litellm_keys` | `ghcr.io/berriai/litellm`: runs once at each start, makes the virtual key of opencode | `gustav` | — |
 | `postgres` | `postgres` | `gustav` | — |
+| `postgres_databases` | `postgres`: runs once at each start, makes the databases of the Agent Broker and of Voice Code | `gustav` | — |
 
 `compose.yaml` pins each image version. The networks:
 
@@ -25,7 +26,7 @@ One Docker Compose stack for the gustav services and their companion containers.
   reach the audio service, Voice Code, LiveKit or PostgreSQL. The Agent Broker is in both networks: its login
   protects its API from the agents.
 - `edge`: the network of the reverse proxy of the host. The host makes it before the stack starts. The reverse proxy
-  publishes the login endpoint of Voice Code (port 38447), the signalling of LiveKit (port 7880) and the UI of
+  publishes the login endpoint and the console of Voice Code (port 38447), the signalling of LiveKit (port 7880) and the UI of
   LiteLLM (port 4000).
 
 The containers run as the service user of the gustav services. `opencode` runs as its own service user.
@@ -86,7 +87,7 @@ the files as that user.
 
 | File | Variables |
 | --- | --- |
-| `postgres.env` | `POSTGRES_PASSWORD`: the superuser password. `LITELLM_DB_PASSWORD`: the password of the database user of LiteLLM |
+| `postgres.env` | `POSTGRES_PASSWORD`: the superuser password. `LITELLM_DB_PASSWORD`: the password of the database user of LiteLLM. `BROKER_DB_PASSWORD` and `VOICE_CODE_DB_PASSWORD`: the passwords of the database roles of the Agent Broker and of Voice Code |
 | `litellm.env` | `DATABASE_PASSWORD`: the same password as `LITELLM_DB_PASSWORD`. `LITELLM_MASTER_KEY`. `LITELLM_SALT_KEY`. `LITELLM_OPENCODE_KEY`: the virtual key of opencode. The variables of `LITELLM_EXTRA_VARIABLES` |
 | `opencode.env` | `OPENCODE_PASSWORD`. `LITELLM_API_KEY`: the same key as `LITELLM_OPENCODE_KEY` |
 
@@ -107,8 +108,16 @@ A value must not be empty, must not hold a line end or a single quote, and must 
 values are URL-safe tokens, with no space. `DATABASE_PASSWORD` and `LITELLM_DB_PASSWORD` must name the same system and
 key, and so must `LITELLM_OPENCODE_KEY` and `LITELLM_API_KEY`. The master key and the virtual key of LiteLLM must start
 with `sk-`. The salt key of LiteLLM encrypts the model credentials in its database: never change it once it is set.
-PostgreSQL uses its two passwords only at the first start, with an empty data folder: then it makes the database and
-the user of LiteLLM. To change a password later, change it in PostgreSQL and in the secrets.
+PostgreSQL uses `POSTGRES_PASSWORD` and `LITELLM_DB_PASSWORD` only at the first start, with an empty data folder: then it
+makes the database and the user of LiteLLM. To change one of them later, change it in PostgreSQL and in the secrets.
+
+### Databases
+
+The Agent Broker and Voice Code each have a role and a database of the same name: `gustav_agent_broker` and
+`gustav_voice_code`. The service `postgres_databases` runs once at each start of the stack, after PostgreSQL is healthy.
+It makes each role and database that does not exist, and sets the password of each role. The two services start only
+after it succeeds. The secret `database_password` of each service must have the value of the variable in `postgres.env`.
+Voice Code also needs the secret `admin_password`: the password of its account `admin`.
 
 ### LiteLLM
 

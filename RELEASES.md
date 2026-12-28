@@ -1,5 +1,13 @@
 # Releases
 
+## 0.2.0 — 2026-12-28 — 7b7544c972e1
+
+### Functional changes
+- Voice Code 0.6.0: user accounts, the console under `/admin`, settings of each user and voice pairs. It needs the app 0.7.0.
+- The Agent Broker 0.2.0 and the Claude server 0.2.0: the workspaces belong to a user ID, and a user can be deleted.
+- The Agent Broker and Voice Code keep their data in PostgreSQL. The service `postgres_databases` makes their roles and databases at each start of the stack.
+- `config/secrets.env` needs two more variables: `BROKER_DB_PASSWORD` and `VOICE_CODE_DB_PASSWORD`. The credential store of the two services needs the secret `database_password`, and the one of Voice Code also `admin_password`.
+
 ## 0.1.6 — 2026-12-28 — b1cd56de104a
 
 ### Functional changes

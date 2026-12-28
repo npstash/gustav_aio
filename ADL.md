@@ -29,3 +29,5 @@
 - 20261228-01 Nestor f1662a12d336 The security scanner leaves the stack; it is the independent project maya_cve_scanner
 - 20261228-02 Opus-5.6/Nestor f1662a12d336 The socket folder of the daemons is /run/maya; this replaces the folder of 20261223-12
 - 20261228-03 Opus-5.6 f1662a12d336 The release downloads the attestation of each image from the release of its version into grants/<service>/ of the bundle
+- 20261228-04 Nestor 7b7544c972e1 The PostgreSQL server of the stack holds the databases of the gustav services, each with a role and a database of its own
+- 20261228-05 Opus-5.6/Nestor 7b7544c972e1 A one-shot service makes the roles and the databases of the gustav services at each start of the stack; the init script of the empty data folder stays only for LiteLLM

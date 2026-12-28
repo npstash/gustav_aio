@@ -32,7 +32,8 @@ HOSTOPS_SOCKET="$SOCKET_DIR/hostops.sock"
 DAEMON_SOCKET="$SOCKET_DIR/maya-creds-vaultkeeper-daemon.sock"
 # The secrets files in the deploy folder and their variables: "<file>:<variable> ...". Each file is required.
 # LITELLM_OPENCODE_KEY (LiteLLM) and LITELLM_API_KEY (opencode) are the same virtual key of LiteLLM.
-SECRET_SPECS="postgres.env:POSTGRES_PASSWORD postgres.env:LITELLM_DB_PASSWORD
+SECRET_SPECS="postgres.env:POSTGRES_PASSWORD postgres.env:LITELLM_DB_PASSWORD postgres.env:BROKER_DB_PASSWORD
+postgres.env:VOICE_CODE_DB_PASSWORD
 litellm.env:DATABASE_PASSWORD litellm.env:LITELLM_MASTER_KEY litellm.env:LITELLM_SALT_KEY
 litellm.env:LITELLM_OPENCODE_KEY opencode.env:OPENCODE_PASSWORD opencode.env:LITELLM_API_KEY"
 # Names that config/secrets.env cannot give to LITELLM_EXTRA_VARIABLES: the names of the stack and of compose.yaml.
@@ -163,11 +164,13 @@ GUSTAV_TUNNEL_CONFIG_HASH="$(config_hash gustav_tunnel)"
 LITELLM_CONFIG_HASH="$(config_hash litellm)"
 LITELLM_KEYS_CONFIG_HASH="$(config_hash litellm_keys)"
 POSTGRES_CONFIG_HASH="$(config_hash postgres)"
+POSTGRES_DATABASES_CONFIG_HASH="$(config_hash postgres_databases)"
 
 VARS="GUSTAV_UID GUSTAV_GID GUSTAV_CONFIG_HOME GUSTAV_DATA_HOME GUSTAV_STATE_HOME GUSTAV_CACHE_HOME
 OPENCODE_UID OPENCODE_GID OPENCODE_CONFIG_HOME OPENCODE_DATA_HOME OPENCODE_STATE_HOME OPENCODE_CACHE_HOME
 OPENCODE_WORKSPACE RENDER_GID GUSTAV_CLAUDE_SERVER_WORKSPACES
-GUSTAV_TUNNEL_CONFIG_HASH LITELLM_CONFIG_HASH LITELLM_KEYS_CONFIG_HASH POSTGRES_CONFIG_HASH"
+GUSTAV_TUNNEL_CONFIG_HASH LITELLM_CONFIG_HASH LITELLM_KEYS_CONFIG_HASH POSTGRES_CONFIG_HASH
+POSTGRES_DATABASES_CONFIG_HASH"
 VARS="$(echo $VARS)"
 
 # --- Grants: the check before each change -----------------------------------------------------------------------
@@ -359,7 +362,7 @@ read_user "$GUSTAV_USER" test -s "$GUSTAV_CONFIG_HOME/livekit/keys.yaml" \
     || echo "prepare: warning: $GUSTAV_CONFIG_HOME/livekit/keys.yaml is missing or empty: livekit does not start" >&2
 
 # --- Deploy folder ----------------------------------------------------------------------------------------------
-# The default configurations of the tunnel and of LiteLLM, the key script of LiteLLM and the init script of PostgreSQL
+# The default configurations of the tunnel and of LiteLLM, the key script of LiteLLM and the scripts of PostgreSQL
 # are files of the bundle: the containers mount them from the deploy folder. They hold no host value. The configuration
 # of LiteLLM of the host folder replaces the default.
 act mkdir -p "$DEPLOY_DIR/postgres"

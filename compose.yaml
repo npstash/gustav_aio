@@ -140,7 +140,7 @@ services:
   gustav_voice_code:
     <<: *hardening
     container_name: gustav_voice_code
-    image: ghcr.io/npstash/gustav_voice_code:0.5.3
+    image: ghcr.io/npstash/gustav_voice_code:0.5.4
     # edge: the reverse proxy of the host reaches the login endpoint (port 38447).
     networks: [gustav, edge]
     restart: unless-stopped

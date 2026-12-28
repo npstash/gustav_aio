@@ -15,8 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 MARKER = "TESTSECRET"
-SERVICES_WITH_GRANTS = ("gustav_agent_broker", "gustav_claude_server", "gustav_audio_service", "gustav_voice_code",
-                        "gustav_security_scanner")
+SERVICES_WITH_GRANTS = ("gustav_agent_broker", "gustav_claude_server", "gustav_audio_service", "gustav_voice_code")
 SECRET_VARIABLES: dict[str, tuple[str, ...]] = {
     "postgres.env": ("POSTGRES_PASSWORD", "LITELLM_DB_PASSWORD"),
     "litellm.env": ("DATABASE_PASSWORD", "LITELLM_MASTER_KEY", "LITELLM_SALT_KEY", "LITELLM_OPENCODE_KEY"),
@@ -443,7 +442,7 @@ def test_each_written_value_reads_back_unchanged(sandbox: Sandbox) -> None:
 
 
 def _grants_override(sandbox: Sandbox, text: str) -> Path:
-    path = sandbox.host / "grants" / "gustav_security_scanner" / "hostops-grants.override.yaml"
+    path = sandbox.host / "grants" / "gustav_agent_broker" / "hostops-grants.override.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(data=text, encoding="utf-8")
     return path
@@ -453,12 +452,25 @@ def test_grants_files_get_their_values_and_a_stale_file_is_removed(sandbox: Sand
     _secrets_env(sandbox=sandbox, overrides={})
     source = _grants_override(sandbox=sandbox, text="read: ${GUSTAV_CACHE_HOME}/x\n")
     assert _run(sandbox).code == 0
-    target = sandbox.deploy / "grants" / "gustav_security_scanner" / "hostops-grants.override.yaml"
+    target = sandbox.deploy / "grants" / "gustav_agent_broker" / "hostops-grants.override.yaml"
     assert target.read_text(encoding="utf-8") == f"read: {sandbox.home}/.cache/x\n"
-    base = sandbox.deploy / "grants" / "gustav_security_scanner" / "hostops-grants.yaml"
-    assert "${" not in base.read_text(encoding="utf-8")
+    base = sandbox.deploy / "grants" / "gustav_agent_broker" / "hostops-grants.yaml"
+    assert "image.repository: npstash/gustav_agent_broker" in base.read_text(encoding="utf-8")
     source.unlink()
     assert _run(sandbox).code == 0
+    assert not target.exists()
+
+
+def test_the_attestation_of_an_image_is_copied_and_a_stale_one_is_removed(sandbox: Sandbox, tmp_path: Path) -> None:
+    _secrets_env(sandbox=sandbox, overrides={})
+    project = _project_copy(tmp_path=tmp_path)
+    source = project / "grants" / "gustav_claude_server" / "image-signature.json"
+    source.write_text(data="{}", encoding="utf-8")
+    assert _run_project(sandbox=sandbox, project=project).code == 0
+    target = sandbox.deploy / "grants" / "gustav_claude_server" / "image-signature.json"
+    assert target.read_text(encoding="utf-8") == "{}" and stat.S_IMODE(target.stat().st_mode) == 0o644
+    source.unlink()
+    assert _run_project(sandbox=sandbox, project=project).code == 0
     assert not target.exists()
 
 

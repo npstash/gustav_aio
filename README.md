@@ -10,7 +10,6 @@ One Docker Compose stack for the gustav services and their companion containers.
 | `gustav_claude_server` | `ghcr.io/npstash/gustav_claude_server` | `agents` | — |
 | `gustav_audio_service` | `ghcr.io/npstash/gustav_audio_service` | `gustav` | — |
 | `gustav_voice_code` | `ghcr.io/npstash/gustav_voice_code` | `gustav`, `edge` | — |
-| `gustav_security_scanner` | `ghcr.io/npstash/gustav_security_scanner` | `gustav` | — |
 | `livekit` | `livekit/livekit-server` | `gustav`, `edge` | `7882/udp` on each interface: the media |
 | `opencode` | `ghcr.io/npstash/gustav_opencode`, built by the release of this stack | `agents` | — |
 | `gustav_tunnel` | `haproxy` | `gustav`, `agents` | `127.0.0.1:4096`, `127.0.0.1:38443`, `127.0.0.1:38445` |
@@ -60,8 +59,8 @@ The folder of `compose.override.yaml` holds the values of the host:
 
 ### Socket folder
 
-The Agent Broker, the Claude server, Voice Code and the security scanner mount `/run/gustav` read-only: the sockets of
-the host operation service `hostops` (package `gustav-hostops`) and of the credential daemon
+The Agent Broker, the Claude server and Voice Code mount `/run/maya` read-only: the sockets of
+the host operation service `hostops` (package `maya-hostops`) and of the credential daemon
 `maya-creds-vaultkeeper-daemon`. Install both before the first deploy: without the folder, Docker cannot make these
 containers and `docker compose up` fails. `prepare.sh` warns about each missing socket.
 
@@ -73,6 +72,10 @@ Set the grants folder pattern in their host configuration:
 
 - `hostops`: `grants_folder: "{deploy_folder}/grants/{service}"`
 - `maya-creds-vaultkeeper-daemon`: `grants: {folder: "{deploy_folder}/grants/{service}"}`
+
+The daemons accept a container only with a signed image. The key `image.repository` of each grants file names the
+repository that signs the image. The release workflow puts the attestation of each image into the bundle, as
+`grants/<service>/image-signature.json`. It downloads the file from the release of the version in `compose.yaml`.
 
 ### Secrets
 
@@ -164,6 +167,6 @@ the first release, set the package to public once in the package settings on Git
 - `prepare.sh`: the preparation of a deploy.
 - `config/`: the default configurations: the tunnel, LiteLLM, the key script of LiteLLM, and the init script of the
   database of LiteLLM.
-- `grants/<service>/`: the grants files of each service.
+- `grants/<service>/`: the grants files of each service that calls a daemon of the host.
 - `opencode/Dockerfile`: the image of opencode.
 - `.github/workflows/`: the tests and the release.

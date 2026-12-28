@@ -51,6 +51,16 @@ def test_the_grants_files_are_in_a_folder_of_a_service_of_the_stack() -> None:
             assert path.parent.name in grant_services
 
 
+def test_each_grants_file_names_the_repository_of_the_image_of_its_service() -> None:
+    services = _compose()["services"]
+    assert isinstance(services, dict)
+    for path in (ROOT / "grants").glob("*/*-grants.yaml"):
+        grants: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert isinstance(grants, dict)
+        repository, _, version = str(services[path.parent.name]["image"]).removeprefix("ghcr.io/").partition(":")
+        assert grants["image.repository"] == repository and version
+
+
 def test_each_variable_of_compose_is_written_by_prepare() -> None:
     lines = (ROOT / "compose.yaml").read_text(encoding="utf-8").splitlines()
     text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))

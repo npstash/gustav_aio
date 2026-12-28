@@ -1,5 +1,14 @@
 # Releases
 
+## 0.1.5 — 2026-12-28 — f1662a12d336
+
+### Functional changes
+- The security scanner is not in the stack. It is the independent project maya_cve_scanner.
+- The services use the socket folder `/run/maya`. The host needs maya-hostops 0.0.4 and maya-creds-vaultkeeper-daemon 0.0.5.
+- The bundle holds the attestation of each image that calls a daemon of the host. The daemons accept only a signed image.
+- The Agent Broker 0.1.5, the Claude server 0.1.7, Voice Code 0.5.3 and the audio service 0.0.7.
+- The image of opencode has the labels `org.opencontainers.image.base.name` and `org.opencontainers.image.base.digest`.
+
 ## 0.1.4 — 2026-12-27 — 23e3a255e32b
 
 ### Functional changes

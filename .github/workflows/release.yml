@@ -46,6 +46,7 @@ jobs:
       # compose.yaml gets the opencode image of this version. A comment may name <version>; an image line may not.
       - name: Build the deploy bundle
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           bundle="dist/bundle"
@@ -55,6 +56,13 @@ jobs:
           if grep -Eq '^[[:space:]]*image:.*<version>' "$bundle/compose.yaml"; then echo "compose.yaml has an image without a version." >&2; exit 1; fi
           cp -R prepare.sh config grants "$bundle/"
           chmod 755 "$bundle/prepare.sh" "$bundle/config/postgres/initdb/"*.sh
+          # The attestation of each image that calls a daemon of the host, from the release of its version.
+          for folder in "$bundle/grants/"*/; do
+            repository="$(sed -n 's/^image\.repository: //p' "$folder"*-grants.yaml | sort -u)"
+            version="$(sed -n "s|^[[:space:]]*image: ghcr.io/$repository:||p" compose.yaml)"
+            gh release download "${repository#*/}-v$version" --repo "$repository" --pattern image-signature.json --dir "$folder"
+            chmod 644 "${folder}image-signature.json"
+          done
           tar -czf "dist/$STACK-deploy-$VERSION.tar.gz" -C "$bundle" .
           cd dist && sha256sum "$STACK-deploy-$VERSION.tar.gz" > SHA256SUMS
       - name: Log in to the GitHub container registry
@@ -63,6 +71,7 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
       # The base image floats: pull its tag, then build from the digest of the pulled image.
+      # The labels org.opencontainers.image.base.* record the tag and the digest.
       - name: Build the image of opencode
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -71,13 +80,15 @@ jobs:
           base_tag="$(sed -n 's/^ARG[[:space:]]\{1,\}BASE_IMAGE=//p' opencode/Dockerfile | head -n 1)"
           docker pull -q "$base_tag"
           base_ref="$base_tag@$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$base_tag" \
-              | sed -n "s|^${base_tag%:*}@||p" | head -n 1)"
+              | sed -n 's|^.*@||p' | head -n 1)"
           [[ "$base_ref" == *@sha256:* ]] || { echo "The digest of $base_tag is unknown." >&2; exit 1; }
           docker build \
               --build-arg "BASE_IMAGE=$base_ref" \
               --build-arg "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
               --build-arg "COMMIT=$GITHUB_SHA" \
               --label "org.opencontainers.image.source=$REPOSITORY" \
+              --label "org.opencontainers.image.base.name=${base_ref%@*}" \
+              --label "org.opencontainers.image.base.digest=${base_ref#*@}" \
               --label "org.opencontainers.image.version=$VERSION" \
               -t "$OPENCODE_IMAGE:$VERSION" -f opencode/Dockerfile opencode
       - name: Push the image of opencode

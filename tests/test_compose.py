@@ -31,8 +31,6 @@ EXPECTED: dict[str, Expected] = {
                                      user=GUSTAV_USER),
     "gustav_voice_code": Expected(container="gustav_voice_code", networks=frozenset({"gustav", "edge"}),
                                   user=GUSTAV_USER),
-    "gustav_security_scanner": Expected(container="gustav_security_scanner", networks=frozenset({"gustav"}),
-                                        user=GUSTAV_USER),
     "livekit": Expected(container="livekit", networks=frozenset({"gustav", "edge"}), user=GUSTAV_USER,
                         ports=("7882:7882/udp",)),
     "opencode": Expected(container="opencode", networks=frozenset({"agents"}), user=OPENCODE_USER),
@@ -136,7 +134,7 @@ def test_the_networks_have_fixed_names_and_edge_is_external() -> None:
 def test_the_agents_cannot_reach_the_audio_service_voice_code_or_livekit() -> None:
     agents = {"gustav_claude_server", "opencode"}
     for agent in agents:
-        for other in ("gustav_audio_service", "gustav_voice_code", "livekit", "gustav_security_scanner", "postgres"):
+        for other in ("gustav_audio_service", "gustav_voice_code", "livekit", "postgres"):
             assert not SERVICES[agent].networks & SERVICES[other].networks, f"{agent} shares a network with {other}"
 
 
@@ -192,7 +190,7 @@ def test_the_key_service_reads_the_secrets_of_litellm_and_waits_for_a_healthy_li
     assert isinstance(RAW["litellm"].get("healthcheck"), dict)
 
 
-SOCKET_MOUNT = {"type": "bind", "source": "/run/gustav", "target": "/run/gustav", "read_only": True,
+SOCKET_MOUNT = {"type": "bind", "source": "/run/maya", "target": "/run/maya", "read_only": True,
                 "bind": {"create_host_path": False}}
 
 
@@ -200,7 +198,7 @@ SOCKET_MOUNT = {"type": "bind", "source": "/run/gustav", "target": "/run/gustav"
 def test_only_the_callers_of_hostops_and_the_credential_daemon_mount_the_socket_folder(name: str) -> None:
     volumes = RAW[name].get("volumes") or []
     assert isinstance(volumes, list)
-    callers = {"gustav_agent_broker", "gustav_claude_server", "gustav_voice_code", "gustav_security_scanner"}
+    callers = {"gustav_agent_broker", "gustav_claude_server", "gustav_voice_code"}
     assert (SOCKET_MOUNT in volumes) is (name in callers)
 
 

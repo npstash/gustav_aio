@@ -24,10 +24,10 @@ set -euo pipefail
 STACK="gustav_aio"
 DAEMONS="hostops maya-creds-vaultkeeper-daemon"
 # The services that have grants folders: the services that call hostops or the credential daemon.
-GRANT_SERVICES="gustav_agent_broker gustav_claude_server gustav_audio_service gustav_voice_code gustav_security_scanner"
+GRANT_SERVICES="gustav_agent_broker gustav_claude_server gustav_audio_service gustav_voice_code"
 RENDER_GROUP="render"
 DEVICES="/dev/dri /dev/accel/accel0"
-SOCKET_DIR="/run/gustav"
+SOCKET_DIR="/run/maya"
 HOSTOPS_SOCKET="$SOCKET_DIR/hostops.sock"
 DAEMON_SOCKET="$SOCKET_DIR/maya-creds-vaultkeeper-daemon.sock"
 # The secrets files in the deploy folder and their variables: "<file>:<variable> ...". Each file is required.
@@ -116,7 +116,7 @@ done
 # docker compose up fails.
 for socket in "$HOSTOPS_SOCKET" "$DAEMON_SOCKET"; do
     if [[ ! -S "$socket" ]]; then
-        echo "prepare: warning: the socket $socket does not exist: install gustav-hostops and" \
+        echo "prepare: warning: the socket $socket does not exist: install maya-hostops and" \
             "maya-creds-vaultkeeper-daemon, else docker compose up fails or the gustav services fail" >&2
     elif ! read_user "$GUSTAV_USER" test -w "$socket"; then
         fail "the service user ${GUSTAV_USER:-$(id -un)} cannot write to $socket"
@@ -341,10 +341,6 @@ as_user "$GUSTAV_USER" mkdir -p \
     "$GUSTAV_CONFIG_HOME/gustav_voice_code" \
     "$GUSTAV_STATE_HOME/gustav_voice_code" \
     "$GUSTAV_CACHE_HOME/gustav_voice_code" \
-    "$GUSTAV_CONFIG_HOME/gustav_security_scanner" \
-    "$GUSTAV_DATA_HOME/gustav_security_scanner" \
-    "$GUSTAV_STATE_HOME/gustav_security_scanner" \
-    "$GUSTAV_CACHE_HOME/gustav_security_scanner-trivy" \
     "$GUSTAV_CONFIG_HOME/livekit" \
     "$GUSTAV_DATA_HOME/webdav/files" \
     "$GUSTAV_DATA_HOME/webdav/state" \
@@ -440,6 +436,12 @@ write_grants() {
 }
 for service in $GRANT_SERVICES; do
     act mkdir -p "$DEPLOY_DIR/grants/$service"
+    # The attestation of the image. The daemons accept the container only with it. Only the release bundle holds it.
+    if [[ -f "$PROJECT/grants/$service/image-signature.json" ]]; then
+        act install -m 644 "$PROJECT/grants/$service/image-signature.json" "$DEPLOY_DIR/grants/$service/image-signature.json"
+    else
+        act rm -f "$DEPLOY_DIR/grants/$service/image-signature.json"
+    fi
     for daemon in $DAEMONS; do
         for name in "$daemon-grants.yaml" "$daemon-grants.override.yaml"; do
             source="$(grants_source "$service" "$name")"

@@ -4,8 +4,7 @@
 # The processes run as the service user of the gustav services (GUSTAV_UID:GUSTAV_GID of .env). opencode runs as its
 # own service user (OPENCODE_UID:OPENCODE_GID). The rootfs of each container is read-only where the image allows it.
 # The gustav services that call the host operation service hostops or the credential daemon mount their socket folder
-# /run/gustav: the host must have both. A host adds its values with compose.override.yaml, e.g. the Docker network of
-# Mattermost for the security scanner.
+# /run/maya: the host must have both. A host adds its values with compose.override.yaml, e.g. a network or a disk.
 # The env files with secrets are in the folder secrets/ of the deploy folder: owner the user that deploys, mode 600.
 # Compose reads them as that user; the containers get the values as environment variables.
 #
@@ -21,10 +20,10 @@ x-hardening: &hardening
     - no-new-privileges:true
 
 # The socket folder of hostops and of the credential daemon maya-creds-vaultkeeper-daemon.
-x-run-gustav: &run-gustav
+x-run-maya: &run-maya
   type: bind
-  source: /run/gustav
-  target: /run/gustav
+  source: /run/maya
+  target: /run/maya
   read_only: true
   bind:
     create_host_path: false
@@ -33,7 +32,7 @@ services:
   gustav_agent_broker:
     <<: *hardening
     container_name: gustav_agent_broker
-    image: ghcr.io/npstash/gustav_agent_broker:0.1.4
+    image: ghcr.io/npstash/gustav_agent_broker:0.1.5
     # The broker listens on each of its addresses. Its login protects its API from the agents.
     networks: [gustav, agents]
     restart: unless-stopped
@@ -55,12 +54,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - *run-gustav
+      - *run-maya
 
   gustav_claude_server:
     <<: *hardening
     container_name: gustav_claude_server
-    image: ghcr.io/npstash/gustav_claude_server:0.1.6
+    image: ghcr.io/npstash/gustav_claude_server:0.1.7
     networks: [agents]
     restart: unless-stopped
     init: true
@@ -100,12 +99,12 @@ services:
         target: /home/gustav_claude_server/workspaces
         bind:
           create_host_path: false
-      - *run-gustav
+      - *run-maya
 
   gustav_audio_service:
     <<: *hardening
     container_name: gustav_audio_service
-    image: ghcr.io/npstash/gustav_audio_service:0.0.6
+    image: ghcr.io/npstash/gustav_audio_service:0.0.7
     networks: [gustav]
     restart: unless-stopped
     init: true
@@ -141,7 +140,7 @@ services:
   gustav_voice_code:
     <<: *hardening
     container_name: gustav_voice_code
-    image: ghcr.io/npstash/gustav_voice_code:0.5.1
+    image: ghcr.io/npstash/gustav_voice_code:0.5.3
     # edge: the reverse proxy of the host reaches the login endpoint (port 38447).
     networks: [gustav, edge]
     restart: unless-stopped
@@ -172,47 +171,7 @@ services:
         target: /home/gustav_voice_code/.cache/gustav_voice_code
         bind:
           create_host_path: false
-      - *run-gustav
-
-  gustav_security_scanner:
-    <<: *hardening
-    container_name: gustav_security_scanner
-    image: ghcr.io/npstash/gustav_security_scanner:0.0.7
-    networks: [gustav]
-    restart: unless-stopped
-    init: true
-    stop_grace_period: 20s
-    user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
-    environment:
-      HOME: /home/gustav_security_scanner
-      GUSTAV_SECURITY_SCANNER_TRIVY_CACHE_DIR: ${GUSTAV_CACHE_HOME:?run prepare.sh}/gustav_security_scanner-trivy
-    tmpfs:
-      - /home/gustav_security_scanner:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
-      - /tmp:uid=${GUSTAV_UID},gid=${GUSTAV_GID},mode=0700
-    volumes:
-      - type: bind
-        source: ${GUSTAV_CONFIG_HOME:?run prepare.sh}/gustav_security_scanner
-        target: /home/gustav_security_scanner/.config/gustav_security_scanner
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${GUSTAV_DATA_HOME:?run prepare.sh}/gustav_security_scanner
-        target: /home/gustav_security_scanner/.local/share/gustav_security_scanner
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${GUSTAV_STATE_HOME:?run prepare.sh}/gustav_security_scanner
-        target: /home/gustav_security_scanner/.local/state/gustav_security_scanner
-        bind:
-          create_host_path: false
-      - type: bind
-        source: /etc/localtime
-        target: /etc/localtime
-        read_only: true
-        bind:
-          create_host_path: false
-      - *run-gustav
+      - *run-maya
 
   livekit:
     <<: *hardening

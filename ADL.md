@@ -26,3 +26,6 @@
 - 20261223-10 Nestor daf24d171fd7 The host can give the configuration of LiteLLM in its host folder, in place of the default of the bundle
 - 20261223-11 Nestor daf24d171fd7 LITELLM_EXTRA_VARIABLES of secrets.env names more variables of litellm.env from the vault; a name of the stack is refused
 - 20261223-12 Nestor daf24d171fd7 compose.yaml mounts /run/gustav into the gustav services that call hostops or the credential daemon
+- 20261228-01 Nestor f1662a12d336 The security scanner leaves the stack; it is the independent project maya_cve_scanner
+- 20261228-02 Opus-5.6/Nestor f1662a12d336 The socket folder of the daemons is /run/maya; this replaces the folder of 20261223-12
+- 20261228-03 Opus-5.6 f1662a12d336 The release downloads the attestation of each image from the release of its version into grants/<service>/ of the bundle

@@ -3,13 +3,11 @@
 # the usual C library, so that the agent can clone agent kits and run their tools, e.g. the browser tool.
 # The release workflow builds the image ghcr.io/npstash/gustav_opencode:<version of the stack> from this file.
 # The base image floats: each build gets the newest image of the tag and, through BUILD_TIME, the newest packages.
-ARG BASE_IMAGE=ubuntu:26.04
+ARG BASE_IMAGE=docker.io/library/ubuntu:26.04
 FROM ${BASE_IMAGE}
-ARG BASE_IMAGE
-LABEL gustav.base.image=${BASE_IMAGE}
 # The release workflow sets BUILD_TIME at each build: each later step runs again, and apt upgrades the packages.
 ARG BUILD_TIME=unknown
-LABEL gustav.build.time=${BUILD_TIME}
+LABEL org.opencontainers.image.created=${BUILD_TIME}
 
 ENV DEBIAN_FRONTEND=noninteractive
 

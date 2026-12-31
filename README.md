@@ -56,7 +56,7 @@ The folder of `compose.override.yaml` holds the values of the host:
 | `config/service.env` | `SERVICE_USER`: the service user of the stack. `OPENCODE_SERVICE_USER`: the service user of opencode |
 | `config/secrets.env` | Optional. `VAULT_HOME` and the system and key of each secret, see "Secrets" |
 | `config/litellm/config.yaml` | Optional. The configuration of LiteLLM, see "LiteLLM" |
-| `grants/<service>/<daemon>-grants.override.yaml` | The grants of the host for each service at `hostops` and at the credential daemon |
+| `grants/<service>/<daemon>-grants.override.yaml` | Optional. The grants of the host for each service at `hostops` and at the credential daemon, e.g. its vault. They add to the grants of the bundle |
 
 ### Socket folder
 

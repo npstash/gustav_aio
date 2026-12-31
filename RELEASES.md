@@ -1,5 +1,11 @@
 # Releases
 
+## 0.3.0 — 2026-12-31 — 93a6111dc772
+
+### Functional changes
+- Voice Code 0.7.0: it restarts `livekit` at a login after a change of the public address of the host.
+- The stack grants Voice Code the control of `livekit`, and the Agent Broker the list of the containers and the watch and the control of `gustav_claude_server` and `opencode`. A host needs no `hostops-grants.override.yaml` for them.
+
 ## 0.2.0 — 2026-12-28 — 7b7544c972e1
 
 ### Functional changes

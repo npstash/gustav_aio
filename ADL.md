@@ -31,3 +31,5 @@
 - 20261228-03 Opus-5.6 f1662a12d336 The release downloads the attestation of each image from the release of its version into grants/<service>/ of the bundle
 - 20261228-04 Nestor 7b7544c972e1 The PostgreSQL server of the stack holds the databases of the gustav services, each with a role and a database of its own
 - 20261228-05 Opus-5.6/Nestor 7b7544c972e1 A one-shot service makes the roles and the databases of the gustav services at each start of the stack; the init script of the empty data folder stays only for LiteLLM
+- 20261231-01 Nestor 93a6111dc772 The stack grants Voice Code containers.control of the container livekit at hostops; the grant is not in the host folder
+- 20261231-02 Opus-5.6/Nestor 93a6111dc772 The stack grants the Agent Broker containers.list, and containers.watch and containers.control of gustav_claude_server and opencode at hostops; the grants are not in the host folder

@@ -1,0 +1,5 @@
+# The grants of the service at hostops. The repository signs the image of the service.
+# Voice Code restarts the LiveKit server of the stack after a change of the public address of the host.
+image.repository: npstash/gustav_voice_code
+containers.control:
+  - {container: livekit}

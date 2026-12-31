@@ -61,6 +61,23 @@ def test_each_grants_file_names_the_repository_of_the_image_of_its_service() -> 
         assert grants["image.repository"] == repository and version
 
 
+@pytest.mark.parametrize(("service", "controlled", "others"), [
+    ("gustav_voice_code", ["livekit"], set()),
+    ("gustav_agent_broker", ["gustav_claude_server", "opencode"], {"containers.list", "containers.watch"}),
+])
+def test_a_service_controls_only_its_containers_of_the_stack(service: str, controlled: list[str],
+                                                             others: set[str]) -> None:
+    services = _compose()["services"]
+    assert isinstance(services, dict)
+    path = ROOT / "grants" / service / "hostops-grants.yaml"
+    grants: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(grants, dict)
+    assert set(grants) == {"image.repository", "containers.control"} | others
+    entries = [{"container": services[name]["container_name"]} for name in controlled]
+    assert grants["containers.control"] == entries
+    assert grants.get("containers.watch", entries) == entries
+
+
 def test_each_variable_of_compose_is_written_by_prepare() -> None:
     lines = (ROOT / "compose.yaml").read_text(encoding="utf-8").splitlines()
     text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))

@@ -1,3 +1,10 @@
 # The grants of the service at hostops. The repository signs the image of the service.
-# The grants that depend on the host are in the .override.yaml of the host folder.
+# The broker watches and controls the containers of the agents of the stack.
 image.repository: npstash/gustav_agent_broker
+containers.list: {}
+containers.watch:
+  - {container: gustav_claude_server}
+  - {container: opencode}
+containers.control:
+  - {container: gustav_claude_server}
+  - {container: opencode}

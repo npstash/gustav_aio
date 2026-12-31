@@ -140,8 +140,9 @@ after a new value in the vault. `docker compose up -d` does not report the resul
 exists. These files are not in the bundle:
 
 - `livekit/keys.yaml` in the configuration folder: the API key of LiveKit and its secret.
-- The configuration files of each gustav service, e.g. `local.yaml`, `livekit/livekit.yaml` and the configuration of
-  opencode.
+- The configuration files of each gustav service, e.g. `local.yaml` of the Agent Broker, the file of each component of
+  Voice Code (`process.yaml`, `voice_client.yaml`, `web.yaml`, `discord.yaml`, `livekit.yaml`), `livekit/livekit.yaml`
+  and the configuration of opencode.
 
 The configurations of the tunnel and of LiteLLM and the init script of PostgreSQL are files of the bundle in
 `${HOME}/containers/gustav_aio/config/`. They hold no host value; the host does not deploy its own copy.

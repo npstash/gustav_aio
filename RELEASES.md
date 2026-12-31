@@ -1,9 +1,10 @@
 # Releases
 
-## 0.3.0 — 2026-12-31 — 69c5d3962be9
+## 0.3.0 — 2026-12-31 — 93a6111dc772
 
 ### Functional changes
 - Voice Code 0.7.0: each component reads its own configuration file: `process.yaml`, `voice_client.yaml`, `web.yaml`, `console.yaml`, `discord.yaml` and `livekit.yaml`. Voice Code does not read `local.yaml`. Split the local values into these files before the update. It needs the app 0.9.0.
+- After the update, Voice Code ignores the old `local.yaml` in its configuration folder on the host. Delete it when a rollback to 0.2.0 is not necessary.
 - Voice Code 0.7.0: the guard on or off comes from the front ends, and the guard phrase from the settings of each user. The configuration of Voice Code has no guard keys.
 
 ## 0.2.0 — 2026-12-28 — 7b7544c972e1

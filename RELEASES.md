@@ -1,5 +1,10 @@
 # Releases
 
+## 0.3.2 — 2027-01-02 — 84b1a9f9fca3
+
+### Functional changes
+- Voice Code 0.8.2: a guard phrase is one word at the start of a command. A stored guard phrase that is not one word, e.g. a regular expression, does not apply any more: the user has the default `agent`.
+
 ## 0.3.1 — 2027-01-02 — 7d4054814a13
 
 ### Functional changes

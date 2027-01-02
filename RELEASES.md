@@ -1,5 +1,10 @@
 # Releases
 
+## 0.3.3 — 2027-01-02 — 1fd4586808ea
+
+### Functional changes
+- LiteLLM 1.116.0: LiteLLM can hold the token of a Claude subscription as a credential of a model.
+
 ## 0.3.2 — 2027-01-02 — 84b1a9f9fca3
 
 ### Functional changes

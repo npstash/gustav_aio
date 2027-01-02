@@ -324,7 +324,7 @@ services:
   litellm:
     <<: *hardening
     container_name: litellm
-    image: ghcr.io/berriai/litellm:v1.115.0
+    image: ghcr.io/berriai/litellm:v1.116.0
     restart: unless-stopped
     user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
     command: ["--config", "/home/litellm/.config/litellm/config.yaml", "--port", "4000"]
@@ -376,7 +376,7 @@ services:
   litellm_keys:
     <<: *hardening
     container_name: litellm_keys
-    image: ghcr.io/berriai/litellm:v1.115.0
+    image: ghcr.io/berriai/litellm:v1.116.0
     restart: "no"
     user: "${GUSTAV_UID:?run prepare.sh}:${GUSTAV_GID:?run prepare.sh}"
     entrypoint: ["python3", "/litellm_keys/ensure_key.py"]

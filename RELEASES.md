@@ -1,5 +1,13 @@
 # Releases
 
+## 0.3.1 — 2027-01-02 — 7d4054814a13
+
+### Functional changes
+- Voice Code 0.8.1: the Discord command channel and the Discord log channel are removed. Remove `discord.log_channel_id` and `discord.command_channel_id` from `discord.yaml` with this update. A rollback to 0.3.0 needs both keys again.
+- Voice Code 0.8.1: it has no log levels. Remove `logging` from `process.yaml`.
+- Voice Code 0.8.1: each user can log in at the console and change the own settings. Administrators can read the log there.
+- Voice Code 0.8.1: the default guard phrase is the word `agent` at the start of a command. A guard phrase can be plain words; a regular expression is still possible.
+
 ## 0.3.0 — 2026-12-31 — 93a6111dc772
 
 ### Functional changes
